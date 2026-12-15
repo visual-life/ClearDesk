@@ -159,6 +159,36 @@ namespace ClearDesk
             IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return 0;
             try { long c, x, k, u; return GetProcessTimes(h, out c, out x, out k, out u) ? c : 0; } finally { CloseHandle(h); }
         }
+        [DllImport("kernel32.dll")] static extern bool ProcessIdToSessionId(uint pid, out uint session);
+        static readonly uint OwnPid = (uint)Process.GetCurrentProcess().Id;
+        /// <summary>2.4.6: processes of this session whose program file is one of these names (without .exe): pid and full path. One snapshot, no Process objects.</summary>
+        internal static List<KeyValuePair<uint, string>> Named(ICollection<string> names)
+        {
+            var result = new List<KeyValuePair<uint, string>>();
+            uint own = OwnPid, session; if (!ProcessIdToSessionId(own, out session)) return result;
+            IntPtr snap = CreateToolhelp32Snapshot(2, 0);
+            if (snap == IntPtr.Zero || snap == (IntPtr)(-1)) return result;
+            var pids = new List<uint>();
+            try
+            {
+                var e = new ENTRY { size = (uint)Marshal.SizeOf(typeof(ENTRY)) };
+                if (Process32First(snap, ref e))
+                    do
+                    {
+                        if (e.pid == own || string.IsNullOrEmpty(e.exe)) continue;
+                        if (names.Contains(Path.GetFileNameWithoutExtension(e.exe), StringComparer.OrdinalIgnoreCase)) pids.Add(e.pid);
+                    } while (Process32Next(snap, ref e));
+            }
+            finally { CloseHandle(snap); }
+            foreach (uint pid in pids)
+            {
+                uint s; if (!ProcessIdToSessionId(pid, out s) || s != session) continue;
+                string exe = ExeOf(pid); if (exe != null) result.Add(new KeyValuePair<uint, string>(pid, exe));
+            }
+            return result;
+        }
+        /// <summary>When the process started (UTC); MinValue when unknown.</summary>
+        internal static DateTime StartedUtc(uint pid) { long c = CreateTime(pid); return c > 0 ? DateTime.FromFileTimeUtc(c) : DateTime.MinValue; }
         internal static string ExeOf(uint pid)
         {
             IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return null;

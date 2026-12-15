@@ -46,6 +46,7 @@ namespace ClearDesk
         internal DockTrayWake.SeenWindow[] TrayWindows = new DockTrayWake.SeenWindow[0];
         public string Title;
         public bool InTray;
+        internal bool FromAlert;      // 2.4.6: given its Dock icon because it asked for attention from the tray (AdoptFlashing)
         public IntPtr Preferred;
         public readonly List<string> AncestorExes = new List<string>();   // executables that started this app's process (launcher → client)
     }
@@ -189,9 +190,11 @@ namespace ClearDesk
         {
             ForegroundTracker.Start();
             RequestRefresh();
+            // 2.4.6: a window that appears or goes away is seen at once (WinEvents, below); the timer only catches the rest, such as a changed title
+            // (every 2 s; it was every 0.75 s and was the only way to notice anything)
             timer = new DispatcherTimer(DispatcherPriority.Background)
             {
-                Interval = TimeSpan.FromMilliseconds(750)
+                Interval = TimeSpan.FromMilliseconds(PollMs)
             };
             timer.Tick += delegate
             {
@@ -199,6 +202,43 @@ namespace ClearDesk
                     RequestRefresh();
             };
             timer.Start();
+            WatchWindows();
+        }
+
+        internal const int PollMs = 2000;
+        internal int EventScans;
+        Native.EventProc windowProc;
+        IntPtr windowHook;
+        DispatcherTimer soon;
+        HashSet<IntPtr> knownWindows = new HashSet<IntPtr>();
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+        void WatchWindows()
+        {
+            soon = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(150) };
+            soon.Tick += delegate
+            {
+                soon.Stop();
+                if (disposed) return;
+                if (DateTime.UtcNow < LaunchpadWindow.AnimationUntil) { soon.Start(); return; }
+                EventScans++; RequestRefresh();
+            };
+            windowProc = delegate (IntPtr hk, uint evt, IntPtr h, int obj, int child, uint thread, uint time)
+            {
+                PerfTrace.Count("RunningApps", evt);
+                if (disposed || obj != 0 || child != 0 || h == IntPtr.Zero || soon.IsEnabled) return;
+                if (evt == 0x8002 ? !NewTopLevel(h) : !knownWindows.Contains(h)) return;
+                soon.Start();
+            };
+            windowHook = Native.SetWinEventHook(0x8001, 0x8003, IntPtr.Zero, windowProc, 0, 0, 2);      // destroy, show, hide; not ClearDesk's own windows
+        }
+
+        /// <summary>A shown window that could be a program's window (top level, not a tool window or a menu).</summary>
+        static bool NewTopLevel(IntPtr h)
+        {
+            if (GetAncestor(h, 2) != h) return false;      // GA_ROOT: child windows and controls
+            long ex = Native.GetLong(h, -20).ToInt64();
+            return (ex & 0x80) == 0 && (ex & 0x08000000) == 0;
         }
 
         public void Refresh()
@@ -225,7 +265,9 @@ namespace ClearDesk
 
         List<RunningApp> Scan()
         {
-            lock (scanGate) return ReadWindows();
+            long start = Stopwatch.GetTimestamp();
+            try { lock (scanGate) return ReadWindows(); }
+            finally { PerfTrace.Background("RunningApps.Scan (Dock running apps)", Stopwatch.GetTimestamp() - start); }
         }
 
         List<RunningApp> ReadWindows()
@@ -324,6 +366,7 @@ namespace ClearDesk
                         .Select(hwnd => DockTrayWake.SeenWindow.Capture(hwnd, app.WindowProcesses[hwnd]))
                         .Where(window => window != null).Take(4).ToArray();
             }
+            AdoptPending(groups);
             KeepTrayResidents(groups, trayResidents, DockTrayWake.IsProcess);
             order.RemoveAll(k => !groups.ContainsKey(k));
             foreach (string key in groups.Keys)
@@ -333,6 +376,56 @@ namespace ClearDesk
             foreach (var key in recent.Keys.Where(k => !groups.ContainsKey(k)).ToArray())
                 recent.Remove(key);
             return snapshot;
+        }
+
+        // 2.4.6: QQ or WeChat asking for attention from the tray (WeChat flashes its hidden main window on a new message) while this session never
+        // saw a window of it (it was already in the tray when ClearDesk started): it becomes a tray resident now, so the Dock shows its icon and the
+        // alert has somewhere to appear. It stays until the program exits, like a resident whose window was seen.
+        readonly System.Collections.Concurrent.ConcurrentQueue<IntPtr> pendingAdopt = new System.Collections.Concurrent.ConcurrentQueue<IntPtr>();
+        internal int Adopted;
+        internal void TestForgetResidents() { lock (scanGate) trayResidents.Clear(); }      // tests: "ClearDesk started after the app went to the tray"
+
+        /// <summary>Queues a flashing window for the next scan; true when it may be a known tray app the Dock does not show yet.</summary>
+        internal bool AdoptFlashing(IntPtr window)
+        {
+            if (disposed || window == IntPtr.Zero || !Native.IsWindow(window) || Native.IsWindowVisible(window)) return false;
+            uint pid; Native.GetWindowThreadProcessId(window, out pid);
+            if (pid == 0 || pid == ownPid) return false;
+            pendingAdopt.Enqueue(window);
+            return true;
+        }
+
+        void AdoptPending(Dictionary<string, RunningApp> groups)
+        {
+            IntPtr window;
+            while (pendingAdopt.TryDequeue(out window))
+            {
+                try
+                {
+                    if (!Native.IsWindow(window) || Native.IsWindowVisible(window)) continue;
+                    uint pid; Native.GetWindowThreadProcessId(window, out pid);
+                    var process = pid == 0 ? null : ProcessIdentity(pid);
+                    if (process == null || !DockTrayWake.IsKnown(process)) continue;
+                    string windowId = WindowIdentity(window, pid);
+                    string id = string.IsNullOrEmpty(windowId) ? process.AppId : windowId;
+                    string key = string.IsNullOrEmpty(id) ? process.Exe : "app:" + id.ToLowerInvariant();
+                    if (string.IsNullOrEmpty(key) || groups.ContainsKey(key) || trayResidents.ContainsKey(key)) continue;
+                    // already in the Dock under another key (its window carries an app id, its tray icon window does not): no second icon
+                    if (groups.Values.Concat(trayResidents.Values).Any(a => AppIdentity.Matches(a.Identity, process))) continue;
+                    var title = new StringBuilder(512); GetWindowText(window, title, title.Capacity);
+                    var app = new RunningApp
+                    {
+                        Identity = new AppIdentity { Key = key, Exe = process.Exe, AppId = id, LaunchPath = process.LaunchPath, Name = process.Name },
+                        Title = title.Length > 0 ? title.ToString() : process.Name,
+                        InTray = true,
+                        FromAlert = true
+                    };
+                    app.WindowProcesses[window] = pid;
+                    trayResidents[key] = app;
+                    Adopted++;
+                }
+                catch (Exception e) { Program.Log(e); }
+            }
         }
 
         internal static void KeepTrayResidents(Dictionary<string, RunningApp> groups, Dictionary<string, RunningApp> residents,
@@ -355,11 +448,14 @@ namespace ClearDesk
                 var pidStillThere = resident.WindowProcesses.Values.Concat(resident.TrayWindows.Select(window => window.ProcessId))
                     .Distinct().Any(pid => isProcess(pid, resident.Identity.Exe));
                 if (!pidStillThere) { residents.Remove(key); continue; }
+                // 2.4.6: an icon given for an alert gives way once the program is in the Dock with its own window
+                if (resident.FromAlert && groups.Values.Any(a => AppIdentity.Matches(a.Identity, resident.Identity))) { residents.Remove(key); continue; }
                 groups.Add(key, new RunningApp
                 {
                     Identity = resident.Identity,
                     Title = resident.Title,
                     InTray = true,
+                    FromAlert = resident.FromAlert,
                     TrayWindows = resident.TrayWindows
                 });
             }
@@ -368,6 +464,7 @@ namespace ClearDesk
         void ApplySnapshot(List<RunningApp> snapshot)
         {
             Apps = snapshot;
+            knownWindows = new HashSet<IntPtr>(snapshot.SelectMany(a => a.Windows));
             string next = string.Join("|", Apps.Select(a => a.Identity.Key + ":" + string.Join(",", a.Windows.Select(w => w.ToInt64()).OrderBy(w => w).Select(w => w.ToString()))));
             if (next != signature)
             {
@@ -496,7 +593,7 @@ namespace ClearDesk
                     var wake = await Task.Run(() => disposed ? TrayWakeResult.Unavailable : WakeTray(entry, knownApp));
                     if (disposed) return;
                     if (wake == TrayWakeResult.NotApplicable) await Launch(entry);
-                    else if (wake == TrayWakeResult.Unavailable) ActivationNotice?.Invoke("应用已在后台运行，未能唤回托盘窗口");
+                    else if (wake == TrayWakeResult.Unavailable) ActivationNotice?.Invoke("应用在后台运行，未能唤回窗口：请点任务栏托盘里它的图标");
                     else _ = RequestRefresh();
                 }
                 else if (result == DockRestorer.Result.NotResponding) ActivationNotice?.Invoke("应用暂未响应");
@@ -649,6 +746,8 @@ namespace ClearDesk
             disposed = true;
             if (timer != null)
                 timer.Stop();
+            if (soon != null) soon.Stop();
+            if (windowHook != IntPtr.Zero) { Native.UnhookWinEvent(windowHook); windowHook = IntPtr.Zero; }
             Changed = null;
             ActivationNotice = null;
         }
@@ -821,11 +920,13 @@ namespace ClearDesk
             if (hook != IntPtr.Zero) return;
             proc = delegate (IntPtr hk, uint evt, IntPtr h, int obj, int child, uint thread, uint time)
             {
+                PerfTrace.Count("ForegroundTracker", evt);
                 if (obj != 0 || h == IntPtr.Zero) return;
                 if (evt == 0x16) { if (RootOwner(Last) == RootOwner(h)) Last = IntPtr.Zero; return; }
                 if (evt == 3) Observe(h);
             };
-            hook = Native.SetWinEventHook(3, 0x16, IntPtr.Zero, proc, 0, 0, 0);
+            hook = Native.SetWinEventHook(3, 3, IntPtr.Zero, proc, 0, 0, 0);      // 2.4.6: the two events used (was the whole range 3-0x16: menus,
+            Native.SetWinEventHook(0x16, 0x16, IntPtr.Zero, proc, 0, 0, 0);      // mouse capture, scrolling... of every program)
             Observe(Native.GetForegroundWindow());
         }
         internal static void Observe(IntPtr h)

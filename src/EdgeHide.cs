@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
@@ -57,8 +58,13 @@ namespace ClearDesk
         }
 
         readonly GlassWindow w;
-        readonly DispatcherTimer poll, anim;
-        DateTime leftAt = DateTime.MinValue, overSince = DateTime.MinValue, animStart;
+        readonly DispatcherTimer poll;
+        // 2.4.6: the slide steps once per displayed frame (FrameClock) and its progress comes from a Stopwatch. It used a 10 ms timer (really
+        // 15.6 ms) and DateTime.UtcNow, which only changes every 15.6 ms: steps of uneven length, a visibly jerky slide.
+        readonly Func<bool> frame;
+        readonly Stopwatch animClock = new Stopwatch();
+        bool sliding, jumpToEnd;
+        DateTime leftAt = DateTime.MinValue, overSince = DateTime.MinValue;
         Point animFrom, animTo;
         internal bool Tucked_ { get; private set; }
         internal EdgeSide Side { get; private set; }
@@ -72,18 +78,17 @@ namespace ClearDesk
             w = window;
             poll = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
             poll.Tick += delegate { try { Tick(); } catch (Exception e) { Program.Log(e); Stop(); } };
-            anim = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(10) };
-            anim.Tick += delegate { Step(); };
+            frame = () => { if (sliding) Step(); return sliding; };
             w.DragEnter += delegate { Dropping = true; if (Tucked_) SlideOut(); };
             w.DragLeave += delegate { Dropping = false; leftAt = DateTime.UtcNow; };
             w.Drop += delegate { Dropping = false; leftAt = DateTime.UtcNow; };
-            w.Closed += delegate { poll.Stop(); anim.Stop(); };
+            w.Closed += delegate { poll.Stop(); StopSlide(); };
         }
 
         internal void Start() { leftAt = DateTime.UtcNow; poll.Start(); }
         internal void Stop()
         {
-            poll.Stop(); anim.Stop();
+            poll.Stop(); StopSlide();
             if (Tucked_ || !w.TestAtSaved) w.MoveQuietly(w.TestState.X, w.TestState.Y);
             Tucked_ = false; Side = EdgeSide.None;
         }
@@ -141,9 +146,9 @@ namespace ClearDesk
             {
                 if (over) { if (overSince == DateTime.MinValue) overSince = now; } else overSince = DateTime.MinValue;
                 if (Dropping || menu || (overSince != DateTime.MinValue && (now - overSince).TotalMilliseconds >= EnterDelayMs)) SlideOut();
-                else if (!anim.IsEnabled) { var at = Tucked(saved, screen, Side); if (Math.Abs(w.Left - at.X) > .5 || Math.Abs(w.Top - at.Y) > .5) SlideTo(at, true); }     // moved by something else (display change, Win+D fix): tuck again
+                else if (!sliding) { var at = Tucked(saved, screen, Side); if (Math.Abs(w.Left - at.X) > .5 || Math.Abs(w.Top - at.Y) > .5) SlideTo(at, true); }     // moved by something else (display change, Win+D fix): tuck again
             }
-            else if (!Hold(over, false, menu, Dropping, (now - leftAt).TotalMilliseconds) && !anim.IsEnabled)
+            else if (!Hold(over, false, menu, Dropping, (now - leftAt).TotalMilliseconds) && !sliding)
             {
                 SlideTo(Tucked(saved, screen, Side), true);
             }
@@ -154,16 +159,19 @@ namespace ClearDesk
         void SlideTo(Point to, bool tuck)
         {
             Tucked_ = tuck; Slides++;
-            animFrom = new Point(w.Left, w.Top); animTo = to; animStart = DateTime.UtcNow;
-            anim.Start(); Step();
+            animFrom = new Point(w.Left, w.Top); animTo = to; animClock.Restart(); jumpToEnd = false;
+            sliding = true; Step();
+            if (sliding) FrameClock.Run(frame);
         }
         void Step()
         {
-            double t = Math.Min(1, (DateTime.UtcNow - animStart).TotalMilliseconds / SlideMs);
+            double t = jumpToEnd ? 1 : Math.Min(1, animClock.Elapsed.TotalMilliseconds / SlideMs);
             double e = 1 - Math.Pow(1 - t, 3);
             w.MoveQuietly(animFrom.X + (animTo.X - animFrom.X) * e, animFrom.Y + (animTo.Y - animFrom.Y) * e);
-            if (t >= 1) anim.Stop();
+            if (t >= 1) { sliding = false; jumpToEnd = false; }
         }
-        internal void Finish() { if (anim.IsEnabled) { animStart = DateTime.MinValue; Step(); } }
+        void StopSlide() { sliding = false; FrameClock.Stop(frame); }
+        internal bool Sliding { get { return sliding; } }
+        internal void Finish() { if (sliding) { jumpToEnd = true; Step(); FrameClock.Stop(frame); } }
     }
 }

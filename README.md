@@ -2,7 +2,7 @@
 
 # ClearDesk
 
-轻量 Windows 桌面整理工具，使用 C#、WPF 和 .NET Framework 4.8 构建。当前源码版本 **2.4.5**，维护者 [visual-life](https://github.com/visual-life)。
+轻量 Windows 桌面整理工具，使用 C#、WPF 和 .NET Framework 4.8 构建。当前源码版本 **2.4.6**，维护者 [visual-life](https://github.com/visual-life)。
 
 <img src="docs/images/overview.gif" width="900" alt="ClearDesk 2.0.2 桌面总览：收纳格、音乐、天气、时钟组件与 Dock">
 
@@ -23,6 +23,7 @@
 
 | 版本 | 日期 | 主要变化 |
 | --- | --- | --- |
+| **2.4.6** | 2026-12-14 | 修复从 Dock 唤回托盘中的 QQ 后窗口卡死；界面不再因后台检查停顿，动画与屏幕刷新同步；空闲时占用更少 |
 | **2.4.5** | 2026-12-14 | 收纳格之间拖动图标、自动移除已删除或已卸载的项目、自动归纳、宽度调节更明显；开机后立即启动；更省电；默认更新源改为 cleardesk.cn |
 | **2.4.4** | 2026-11-28 | 修复 QQ、微信收进托盘并收到消息后，Dock 可能无法唤回窗口的问题 |
 | **2.4.3** | 2026-11-23 | 修复关闭应用后 Dock 收窄时的闪动 |
@@ -64,7 +65,7 @@
 
 ## 下载
 
-使用 **2.4.5** 发布包时，完整解压后运行 `ClearDesk.exe`。升级前退出旧版本，保留包内的 `taskbar` 文件夹、`taskbar-factory.zip` 和 `ClearDeskShell.*`、`ClearDeskSign.exe`、`enable-menu.ps1`、`disable-menu.ps1`。已有设置会继续使用。需要 Windows 和 .NET Framework 4.8，一级右键菜单需要 Windows 11。
+使用 **2.4.6** 发布包时，完整解压后运行 `ClearDesk.exe`。升级前退出旧版本，保留包内的 `taskbar` 文件夹、`taskbar-factory.zip` 和 `ClearDeskShell.*`、`ClearDeskSign.exe`、`enable-menu.ps1`、`disable-menu.ps1`。已有设置会继续使用。需要 Windows 和 .NET Framework 4.8，一级右键菜单需要 Windows 11。
 
 发行包见 [Releases](https://github.com/visual-life/ClearDesk/releases)。历史版本：[1.9.1](https://github.com/visual-life/ClearDesk/releases/tag/v1.9.1) · [1.8.2](https://github.com/visual-life/ClearDesk/releases/tag/v1.8.2)。
 

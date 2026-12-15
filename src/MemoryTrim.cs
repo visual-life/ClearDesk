@@ -33,8 +33,13 @@ namespace ClearDesk
             pending.Start();
         }
 
+        static int postponed;
         public static void Trim()
         {
+            // 2.4.6: not while something slides or the mouse / keyboard is in use (the full collection and the page faults after the working set
+            // is emptied are what could make the next frames late); at most three times 20 s later
+            if (Busy() && postponed < 3) { postponed++; Soon(TimeSpan.FromSeconds(20)); return; }
+            postponed = 0;
             try
             {
                 GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
@@ -44,6 +49,13 @@ namespace ClearDesk
                 SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
             }
             catch { }
+        }
+
+        internal static bool Busy()
+        {
+            if (FrameClock.Active) return true;
+            var input = new Native.LASTINPUT { size = (uint)Marshal.SizeOf(typeof(Native.LASTINPUT)) };
+            return Native.GetLastInputInfo(ref input) && unchecked((uint)Environment.TickCount - input.time) < 1500;
         }
     }
 

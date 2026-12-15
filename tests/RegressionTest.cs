@@ -43,6 +43,21 @@ namespace ClearDesk
             {
                 await Task.Delay(1200);
                 string suite = Environment.GetEnvironmentVariable("CLEARDESK_ONLY");
+                if (suite == "v246alert")      // developer shortcut: only the tray alert test
+                {
+                    V246Tests.Rules(Check); await V246Tests.TrayAlert(Check); await V246Tests.TrayBlinkAlert(Check);
+                    return;
+                }
+                if (suite == "v246dock")      // developer shortcut: only the tray-wake tests
+                {
+                    V246Tests.Rules(Check); await V246Tests.Run(Check); await V246Tests.Smooth(Check); await V246Tests.TrayAlert(Check); await V246Tests.TrayBlinkAlert(Check); await DockTrayWakeTests.Run(Check);
+                    return;
+                }
+                if (suite == "v246")      // 2.4.6 release check: the 2.4.6 tests, then everything the 2.4.5 check runs
+                {
+                    V246Tests.Rules(Check); await V246Tests.Run(Check); await V246Tests.Smooth(Check); await V246Tests.TrayAlert(Check); await V246Tests.TrayBlinkAlert(Check);
+                    suite = "v245";
+                }
                 if (suite == "v245")      // 2.4.5 release check: the new organizer / autostart / polling tests, the organizer suites since 2.2.6, then the 2.4.2 Dock and taskbar suite
                 {
                     V245Tests.Rules(Check); await V245Tests.Run(Check);

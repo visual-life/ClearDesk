@@ -110,7 +110,15 @@ namespace ClearDesk
             attentionHandler = delegate { Dispatcher.BeginInvoke(new Action(async delegate
             {
                 if (WasClosed) return;
-                if (!AnyAttentionMatched()) await running.RequestRefresh();
+                if (!AnyAttentionMatched())
+                {
+                    // 2.4.6: QQ / WeChat flashing from the tray without a Dock icon (already in the tray when ClearDesk started): give it its icon
+                    bool adopt = false;
+                    foreach (var w in Attention.Windows) adopt |= running.AdoptFlashing(w);
+                    if (adopt) announceOnRebuild = true;      // its icon only exists after the rebuild: announce (slide out) then
+                    await running.RequestRefresh();
+                    if (adopt && !WasClosed && !AnyAttentionMatched()) await running.RequestRefresh();      // a scan already under way did not see the queue
+                }
                 if (!WasClosed) ApplyAttention(true);
             })); };
             running.ActivationNotice += message => Toast("\uE783", message);
@@ -145,6 +153,8 @@ namespace ClearDesk
                         liveBackdrop.Reorder(h);
                         pendingBackdrop?.Reorder(liveBackdrop.Handle);
                     }
+                    // 2.4.6: display, work-area (WM_SETTINGCHANGE) or DPI change: check the Dock's place now, not at the next poll
+                    if ((m == 0x7E || m == 0x1A || m == 0x2E0) && geometryTimer != null) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(CheckGeometry));
                     return IntPtr.Zero;
                 });
                 Rebuild();
@@ -291,8 +301,14 @@ namespace ClearDesk
         void WatchGeometry()
         {
             if (geometryTimer != null) return;
-            geometryTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
-            geometryTimer.Tick += delegate
+            // 2.4.6: every second (was 0.4 s); display, work-area and DPI changes are checked at once through the window's messages
+            geometryTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1000) };
+            geometryTimer.Tick += delegate { CheckGeometry(); };
+            geometryTimer.Start();
+            Closed += delegate { geometryTimer.Stop(); };
+        }
+        void CheckGeometry()
+        {
             {
                 if (WasClosed) return;
                 var geometry = Geometry();
@@ -306,9 +322,7 @@ namespace ClearDesk
                 bool driftedVertically = (autoHide == null || !autoHide.Hidden)
                     && !DependencyPropertyHelper.GetValueSource(this, TopProperty).IsAnimated && Math.Abs(Top - ShownTop) > .75;
                 if (driftedHorizontally || driftedVertically) ApplyOffset();
-            };
-            geometryTimer.Start();
-            Closed += delegate { geometryTimer.Stop(); };
+            }
         }
         internal int GeometryChanges;
         internal void TestCheckGeometry() { if (DockPlacement.Signature(Geometry()) != geometrySig) { GeometryChanges++; Rebuild(); } }
@@ -440,7 +454,7 @@ namespace ClearDesk
 
         // ---- 2.3.3: attention (an app flashes its taskbar button)
         readonly List<Border> halos = new List<Border>();
-        Action attentionHandler; DispatcherTimer attentionTimer;
+        Action attentionHandler; DispatcherTimer attentionTimer; bool announceOnRebuild;
         internal const double SteadyAfterSeconds = 12;
         internal int AttentionApplied;
         bool AnyAttentionMatched()
@@ -566,7 +580,7 @@ namespace ClearDesk
                     canvas.Children.Add(separator);
                 if (!canvas.Children.Contains(marker)) canvas.Children.Add(marker);
                 LayoutIcons();
-                ApplyAttention(false);
+                ApplyAttention(announceOnRebuild); announceOnRebuild = false;
                 if (animate)
                     BeginTransition(previous, departing, previousPlateWidth, previousPlateHeight, previousSeparator, previousSeparatorX);
             }

@@ -672,13 +672,13 @@ namespace ClearDesk
             w.Show();
             var wh = new WindowInteropHelper(w).Handle;
             Native.SetLong(wh, -20, new IntPtr(Native.GetLong(wh, -20).ToInt64() | 0x20 | 0x8000000 | 0x80));
-            var timer = new DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(16)
-            };
+            // 2.4.6: one step per displayed frame (FrameClock; was a 16 ms timer, which Windows runs every 15.6 ms: a frame skipped now and then)
             var watch = Stopwatch.StartNew();
-            timer.Tick += delegate
+            bool running = true;
+            Func<bool> step = null;
+            step = () =>
             {
+                if (!running) return false;
                 double q = Math.Min(1, watch.Elapsed.TotalMilliseconds / Program.S.AnimationMs);
                 double p = reverse ? 1 - q : q;
                 double smooth = p * p * (3 - 2 * p);
@@ -699,17 +699,18 @@ namespace ClearDesk
                 w.Opacity = 1 - .25 * smooth;
                 if (q >= 1)
                 {
-                    timer.Stop();
+                    running = false;
                     overlays.Remove(w);
                     w.Close();
                 }
+                return running;
             };
             w.Closed += delegate
             {
-                timer.Stop();
+                running = false; FrameClock.Stop(step);
                 overlays.Remove(w);
             };
-            timer.Start();
+            if (step()) FrameClock.Run(step);
         }
     }
 }

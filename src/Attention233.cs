@@ -79,6 +79,21 @@ namespace ClearDesk
         internal static bool IsFlashing(IntPtr h) { lock (flashing) return flashing.ContainsKey(h); }
         internal static void Add(IntPtr h) { lock (flashing) flashing[h] = Now(); }           // test hook
 
+        /// <summary>2.4.6: an alert that is not a taskbar flash: QQ / WeChat blinking their tray icon (TrayBlink). It lasts until it is turned off.
+        /// The window is the program's tray icon window; the Dock item is found through the program, like a flashing window it has not listed.</summary>
+        internal static bool Raise(IntPtr window, bool on)
+        {
+            if (window == IntPtr.Zero) return false;
+            bool changed;
+            lock (flashing)
+            {
+                if (on) { changed = !flashing.ContainsKey(window); if (changed) flashing[window] = Now(); }
+                else changed = flashing.Remove(window);
+            }
+            if (changed && Changed != null) Changed();
+            return changed;
+        }
+
         [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Native.EnumProc callback, IntPtr parameter);
         internal static AppIdentity IdentityOfWindow(IntPtr h)
         {

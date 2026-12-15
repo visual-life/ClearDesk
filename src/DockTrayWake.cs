@@ -21,6 +21,8 @@ namespace ClearDesk
 
         static readonly Profile qq = new Profile(new[] { "QQ", "QQScLauncher" }, new[] { "QQ", "腾讯QQ", "腾讯 QQ" });
         static readonly Profile wechat = new Profile(new[] { "WeChat", "Weixin" }, new[] { "微信", "WeChat", "Weixin" });
+        /// <summary>2.4.6: the programs whose tray icon blinking lights the Dock (TrayBlink).</summary>
+        internal static readonly string[] TrayProcessNames = qq.Processes.Concat(wechat.Processes).ToArray();
         static readonly int sessionId = Process.GetCurrentProcess().SessionId;
         static readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         static readonly Regex unreadStatus = new Regex(
@@ -148,9 +150,21 @@ namespace ClearDesk
             if (!target.Known && !records.Any(r => target.Owns(r.Exe))) return TrayWakeResult.NotApplicable;
             var result = activateTray(target, records);
             if (result == TrayWakeResult.Woken) return result;
-            if (target.Known && RestoreSeenWindow(target, observed)) return TrayWakeResult.Woken;
+            // 2.4.6: ClearDesk never shows another program's hidden window itself (2.4.4 did, as a last resort). QQNT and WeChat keep their state and
+            // some ready-made windows hidden; a window shown from outside stayed frozen and could not be used. Only the program's own tray icon opens it.
             if (!target.IsAlive()) return TrayWakeResult.NotApplicable;
-            return result == TrayWakeResult.NotApplicable && target.Known ? TrayWakeResult.Unavailable : result;
+            var final = result == TrayWakeResult.NotApplicable && target.Known ? TrayWakeResult.Unavailable : result;
+            if (final == TrayWakeResult.Unavailable) Report(target);
+            return final;
+        }
+
+        static DateTime lastReport = DateTime.MinValue;
+        static void Report(Target target)
+        {
+            if ((DateTime.UtcNow - lastReport).TotalMinutes < 5) return;
+            lastReport = DateTime.UtcNow;
+            string exe = target.Processes.Values.FirstOrDefault() ?? "?";
+            Program.LogText("Dock 未能从托盘唤回 " + Path.GetFileName(exe) + "：没有找到它的托盘图标，或点击后 2.5 秒内没有出现窗口（" + (TrayAccess.LastWakeNote ?? "无更多信息") + "）。");
         }
 
         static bool HasLabel(string raw, string name)
@@ -199,7 +213,6 @@ namespace ClearDesk
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr hwnd);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
-        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int command);
 
         internal static bool LooksLikeMainWindow(IntPtr hwnd)
         {
@@ -210,36 +223,6 @@ namespace ClearDesk
                 && GetWindow(hwnd, 4) == IntPtr.Zero && GetWindowTextLength(hwnd) > 0
                 && (DwmGetWindowAttribute(hwnd, 14, out cloaked, 4) != 0 || cloaked == 0)
                 && Native.GetWindowRect(hwnd, out bounds) && bounds.R - bounds.L >= 200 && bounds.B - bounds.T >= 140;
-        }
-
-        static bool RestoreSeenWindow(Target target, RunningApp observed)
-        {
-            if (observed == null) return false;
-            // Only show an exact window that was previously usable from the Dock.
-            // A generic search of hidden windows can surface login helpers or blank windows.
-            foreach (var seen in observed.TrayWindows)
-            {
-                string exe;
-                IntPtr hwnd = seen.Handle;
-                if (!target.Processes.TryGetValue(seen.ProcessId, out exe) || !IsProcess(seen.ProcessId, exe)
-                    || !seen.StillMatches() || !LooksLikeMainWindow(hwnd) || !WinOps.Instance.IsResponsive(hwnd)) continue;
-                if (!seen.StillMatches()) continue;
-                const int SW_SHOW = 5, SW_RESTORE = 9;
-                if ((!Native.IsWindowVisible(hwnd) || Native.IsIconic(hwnd))
-                    && !ShowWindowAsync(hwnd, Native.IsIconic(hwnd) ? SW_RESTORE : SW_SHOW)) return false;
-                for (int i = 0; i <= 10; i++)
-                {
-                    if (!seen.StillMatches()) return false;
-                    if (Native.IsWindowVisible(hwnd) && !Native.IsIconic(hwnd) && LooksLikeMainWindow(hwnd))
-                    {
-                        WinOps.Instance.Foreground(hwnd);
-                        return true;
-                    }
-                    if (i < 10) Thread.Sleep(65);
-                }
-                return false;
-            }
-            return false;
         }
 
         internal static bool VisibleWindow(Target target) { return FindVisibleWindow(target) != IntPtr.Zero; }

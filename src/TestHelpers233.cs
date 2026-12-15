@@ -35,6 +35,7 @@ namespace ClearDesk
                     string c = lines[done].Trim();
                     if (c == "flash") Flash(form.Handle, 0x3 | 0xC);          // FLASHW_ALL | FLASHW_TIMERNOFG: flashes until the window is brought to the front
                     else if (c == "stop") Flash(form.Handle, 0);              // FLASHW_STOP
+                    else if (c == "hide") form.Hide();                         // 2.4.6: closed to the tray, like WeChat (which then flashes its hidden window)
                     else if (c == "exit") { form.Close(); return; }
                 }
             };

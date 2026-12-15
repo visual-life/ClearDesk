@@ -24,6 +24,7 @@ namespace ClearDesk
         internal Action<string, string> Toast = delegate { };
         internal Action<int> CountChanged = delegate { };
         internal Func<bool> Polling = () => true;
+        internal const int IdleEvery = 15;
         internal string CachePath, IconsPath;
         internal bool AutoRead = true;
 
@@ -94,7 +95,8 @@ namespace ClearDesk
             LoadCache(); TrayAccess.LoadIcons(IconsPath);
             try { UiaCom.ResetFlyoutNow(); } catch { }
             timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
-            timer.Tick += delegate { if (pageOpen || ++idle % 5 == 0) PollVisible(); };       // page open: every 2 s; only counting for the button: every 10 s
+            // page open: every 2 s; only counting for the button: every 30 s (2.4.6; was 10 s: one UI Automation read of the taskbar costs 50-200 ms)
+            timer.Tick += delegate { if (pageOpen || ++idle % IdleEvery == 0) PollVisible(); };
             timer.Start(); PollVisible(); Render(false);
         }
 
@@ -115,7 +117,10 @@ namespace ClearDesk
         {
             if (!Enabled || polling || Program.Rendering || !Polling()) return;
             polling = true;
-            Task.Run(() => { try { return ReadVisible(true); } catch (Exception e) { Program.Log(e); return null; } }).ContinueWith(t =>
+            // 2.4.6: icon pictures are copied from the screen only while the page is open. With the page closed only the count on the button is
+            // needed, and the pictures already known are used (copying and encoding every icon every 10 s cost about 80 ms each time).
+            bool open = pageOpen;
+            Task.Run(() => { try { return PerfTrace.Time("TrayPage.ReadVisible", () => ReadVisible(open)); } catch (Exception e) { Program.Log(e); return null; } }).ContinueWith(t =>
                 ui.BeginInvoke(new Action(delegate { polling = false; if (t.Result != null) SetVisible(t.Result); })));
         }
 
@@ -135,7 +140,7 @@ namespace ClearDesk
         internal void RefreshHidden(bool announce)
         {
             if (busy || readingHidden) return; busy = true; readingHidden = true; refresh.Opacity = .4; Render(true);
-            Task.Run(() => { try { return ReadHidden(true); } catch (Exception e) { Program.Log(e); return null; } }).ContinueWith(t =>
+            Task.Run(() => { try { return PerfTrace.Time("TrayPage.ReadHidden", () => ReadHidden(true)); } catch (Exception e) { Program.Log(e); return null; } }).ContinueWith(t =>
                 ui.BeginInvoke(new Action(delegate { busy = false; readingHidden = false; refresh.Opacity = 1; SetHidden(t.Result, announce); })));
         }
 

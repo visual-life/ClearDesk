@@ -45,7 +45,7 @@ namespace ClearDesk
         static Edge EdgeFor(IntPtr t) { Edge e; return edges.TryGetValue(t, out e) ? e : Edge.Top; }
         // Slide animation: offset 0 = resting at the top edge, -height = fully above the screen.
         const double SlideMs = 180;
-        static DispatcherTimer anim;
+        static Func<bool> anim;
         static readonly Stopwatch animClock = new Stopwatch();
         static List<IntPtr> animTrays = new List<IntPtr>();
         static double animFrom, animTo, animOffset = -1; // offset as a fraction of tray height (-1 hidden .. 0 shown)
@@ -442,13 +442,10 @@ namespace ClearDesk
             if (!animating) animTrays = new List<IntPtr>(trays);
             foreach (var t in animTrays) if (!IsWindowVisible(t)) ShowWindow(t, SW_SHOWNA);
             animFrom = animOffset; animTo = to; animating = true; animClock.Restart();
-            if (anim == null)
-            {
-                anim = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(8) };
-                anim.Tick += delegate { try { Step(); } catch (Exception e) { StopAnim(); Program.Log(e); } };
-            }
-            anim.Start();
+            // 2.4.6: one step per displayed frame (was an 8 ms timer, which Windows runs every 15.6 ms: uneven steps against the 60 Hz screen)
+            if (anim == null) anim = () => { if (!animating) return false; try { Step(); } catch (Exception e) { StopAnim(); Program.Log(e); } return animating; };
             Step();
+            if (animating) FrameClock.Run(anim);
         }
 
         static void Step()
@@ -460,14 +457,14 @@ namespace ClearDesk
             try
             {
                 foreach (var w in animTrays) Clip(w, 1 + animOffset);
-                if (t >= 1) { animating = false; anim.Stop(); }
+                if (t >= 1) animating = false;
             }
             finally { Undpi(old); }
         }
 
         static void StopAnim()
         {
-            if (anim != null) anim.Stop();
+            if (anim != null) FrameClock.Stop(anim);
             animating = false;
             animOffset = -1;
         }

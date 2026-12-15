@@ -49,9 +49,13 @@ namespace ClearDesk
             return (cut > 0 ? name.Substring(0, cut) : name).Trim();
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")] static extern IntPtr FindWindowW(string cls, string title);
+
         static AutomationElement Tray()
         {
-            try { return AutomationElement.RootElement.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ClassNameProperty, "Shell_TrayWnd")); }
+            // 2.4.6: by its window handle. Searching the desktop's children asked every top-level window for its class, ClearDesk's own
+            // windows too, and those answers had to run on ClearDesk's UI thread (up to 20 ms, every 2 s while the tray page polls)
+            try { var h = FindWindowW("Shell_TrayWnd", null); return h == IntPtr.Zero ? null : AutomationElement.FromHandle(h); }
             catch { return null; }
         }
 
@@ -59,7 +63,8 @@ namespace ClearDesk
         {
             try
             {
-                var w = AutomationElement.RootElement.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ClassNameProperty, OverflowClass));
+                var h = FindWindowW(OverflowClass, null);      // 2.4.6: by handle, see Tray()
+                var w = h == IntPtr.Zero ? null : AutomationElement.FromHandle(h);
                 if (w == null) return null;
                 int hwnd = w.Current.NativeWindowHandle;
                 if (hwnd != 0) return UiaCom.IsWindowVisible(new IntPtr(hwnd)) ? w : null;       // 2.3.4: an invisible (empty-region) flyout is still "open"
@@ -254,6 +259,16 @@ namespace ClearDesk
             {
                 tray = Tray();
                 if (tray == null) return TrayWakeResult.NotApplicable;
+                // 2.4.6: first the program's own icon as the shell places it (no tooltip or screen copy needed, works while the taskbar is hidden)
+                LastWakeNote = null;
+                var located = Located(tray, target, ref opened);
+                if (located != null)
+                {
+                    LastWakeNote = "按位置找到了托盘图标并点击，但窗口没有出现";
+                    return InvokeDockIcon(located, tray, target, records, LocatedInFlyout, ref opened);
+                }
+                // not found by place, or several icons (two accounts): the name / picture search below decides, and it never guesses either
+                LastWakeNote = LocatedAmbiguous ? "托盘里有不止一个这个应用的图标" : "Windows 没有给出它的托盘图标位置";
                 var visible = DockIcons(tray, target, records);
                 if (visible.Count == 0 && TopTaskbar.Active && records.Any(r => r.Promoted && r.Snapshot != null && target.Owns(r.Exe)))
                 {
@@ -264,7 +279,9 @@ namespace ClearDesk
                 if (visible.Count > 1) return TrayWakeResult.Unavailable;
                 if (visible.Count == 1) return InvokeDockIcon(visible[0], tray, target, records, false, ref opened);
 
-                var flyout = OpenOverflow(tray, out opened, false, 30, dock: true);
+                bool openedHere;      // 2.4.6: Located may already have opened the panel: keep that, so it is closed again below
+                var flyout = OpenOverflow(tray, out openedHere, false, 30, dock: true);
+                opened |= openedHere;
                 if (flyout == null) return TrayWakeResult.NotApplicable;
                 var hidden = DockIcons(flyout, target, records);
                 if (hidden.Count == 0) return TrayWakeResult.NotApplicable;
@@ -277,6 +294,49 @@ namespace ClearDesk
                 try { if (opened && tray != null) CloseOverflow(tray, dock: true); }
                 finally { LastProblem = previousProblem; Monitor.Exit(gate); }
             }
+        }
+
+        [ThreadStatic] static bool LocatedAmbiguous, LocatedInFlyout;
+        internal static string LastWakeNote;      // 2.4.6: for the log line when a wake fails
+        internal static int LocatedOnBar, LocatedInPanel;      // tests / diagnostics
+
+        static System.Windows.Rect[] Bounds(AutomationElement[] icons)
+        {
+            return icons.Select(e => { try { return e.Current.BoundingRectangle; } catch { return System.Windows.Rect.Empty; } }).ToArray();
+        }
+
+        /// <summary>2.4.6: the target's icon found by place (TrayIconLocator). On the taskbar it is used directly; when the shell answers with the
+        /// place of the 「显示隐藏的图标」 button, the panel is opened and asked again. Null when the shell knows no icon of the target.</summary>
+        static AutomationElement Located(AutomationElement tray, DockTrayWake.Target target, ref bool opened)
+        {
+            LocatedAmbiguous = LocatedInFlyout = false;
+            var places = TrayIconLocator.Locate(target.Processes.Keys);
+            if (places.Count == 0) return null;
+            if (places.Count > 1) { LocatedAmbiguous = true; return null; }      // several icons (another account): never guess
+            var onBar = Icons(tray);
+            int i = TrayIconLocator.Pick(places[0], Bounds(onBar));
+            if (i == -2) { LocatedAmbiguous = true; return null; }
+            if (i >= 0) { LocatedOnBar++; return onBar[i]; }
+            var chevron = Chevron(tray, false);
+            var chevronAt = System.Windows.Rect.Empty;
+            try { if (chevron != null) chevronAt = chevron.Current.BoundingRectangle; } catch { }
+            var flyout = OverflowWindow();
+            if (flyout == null)
+            {
+                if (!TrayIconLocator.Same(places[0], chevronAt)) return null;      // somewhere this code does not know: use the name / picture search
+                bool openedNow;
+                flyout = OpenOverflow(tray, out openedNow, false, 30, dock: true);
+                opened |= openedNow;
+                if (flyout == null) return null;
+                places = TrayIconLocator.Locate(target.Processes.Keys);
+                if (places.Count != 1) { LocatedAmbiguous = places.Count > 1; return null; }
+            }
+            var inPanel = Icons(flyout);
+            i = TrayIconLocator.Pick(places[0], Bounds(inPanel));
+            if (i == -2) { LocatedAmbiguous = true; return null; }
+            if (i < 0) return null;
+            LocatedInPanel++; LocatedInFlyout = true;
+            return inPanel[i];
         }
 
         static List<AutomationElement> DockIcons(AutomationElement root, DockTrayWake.Target target, List<NotifyEntry> records)
@@ -314,7 +374,9 @@ namespace ClearDesk
                 if (element.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
                 {
                     ((InvokePattern)pattern).Invoke();
-                    if (DockTrayWake.WaitForWindow(target, 8)) return TrayWakeResult.Woken;
+                    // 2.4.6: the program shows its own window (QQNT: about 0.1 s); give it 1.2 s before trying a double-click, so a slow start
+                    // is not answered with more clicks
+                    if (DockTrayWake.WaitForWindow(target, 18)) return TrayWakeResult.Woken;
                 }
             }
             catch (ElementNotAvailableException) { if (DockTrayWake.WaitForWindow(target, 5)) return TrayWakeResult.Woken; }
@@ -326,8 +388,8 @@ namespace ClearDesk
             {
                 if (!inFlyout && TopTaskbar.Active && !HitsItem(element))
                 {
-                    TopTaskbar.Hold(1500);
-                    Thread.Sleep(320);
+                    TopTaskbar.Hold(1800);
+                    for (int i = 0; i < 18 && !HitsItem(element); i++) Thread.Sleep(50);      // 2.4.6: until the taskbar is really back (was a fixed 0.32 s)
                 }
                 AutomationElement root = tray;
                 if (inFlyout)
@@ -336,11 +398,22 @@ namespace ClearDesk
                     root = OpenOverflow(tray, out reopened, false, 20, dock: true);
                     opened |= reopened;
                 }
-                var current = root == null ? new List<AutomationElement>() : DockIcons(root, target, records);
+                var byPlace = root == null ? null : ByPlace(root, target);
+                var current = root == null ? new List<AutomationElement>() : byPlace != null ? new List<AutomationElement> { byPlace } : DockIcons(root, target, records);
                 if (Native.GetLastInputInfo(ref input) && input.time == clickedAt && !DockTrayWake.VisibleWindow(target))
                     if (current.Count == 1) DoubleClickDockIcon(current[0], target);
             }
-            return DockTrayWake.WaitForWindow(target, 10) ? TrayWakeResult.Woken : TrayWakeResult.Unavailable;
+            return DockTrayWake.WaitForWindow(target, 20) ? TrayWakeResult.Woken : TrayWakeResult.Unavailable;
+        }
+
+        /// <summary>2.4.6: the target's icon below root, found by the place the shell gives (null when that does not single one out).</summary>
+        static AutomationElement ByPlace(AutomationElement root, DockTrayWake.Target target)
+        {
+            var places = TrayIconLocator.Locate(target.Processes.Keys);
+            if (places.Count != 1) return null;
+            var icons = Icons(root);
+            int i = TrayIconLocator.Pick(places[0], Bounds(icons));
+            return i >= 0 ? icons[i] : null;
         }
 
         static void DoubleClickDockIcon(AutomationElement element, DockTrayWake.Target target)

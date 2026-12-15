@@ -203,6 +203,9 @@ namespace ClearDesk
             ContextMenu.Items.Insert(9, sortMenu);
             if (State.EdgeHide) Loaded += delegate { SetEdgeHide(true); };
             Tick(3000, CheckRecycleBin);
+            Action<bool> binChanged = full => { if (!WasClosed && HasItem(SystemItems.RecycleBin.Path)) ApplyBin(full); };      // 2.4.6: one shared answer
+            RecycleBinWatch.Changed += binChanged;
+            Closed += delegate { RecycleBinWatch.Changed -= binChanged; };
             var create = new MenuItem { Header = "新建" };
             create.Items.Add(Item("文件夹", delegate { OrganizerFiles.Prompt(this, State, "新建文件夹", true, Refresh); }));
             create.Items.Add(Item("文本文档", delegate { OrganizerFiles.Prompt(this, State, "新建文本文档.txt", false, Refresh); }));
@@ -520,12 +523,17 @@ namespace ClearDesk
         void CheckRecycleBin()
         {
             if (!HasItem(SystemItems.RecycleBin.Path)) { binFull = null; return; }
-            bool full = SystemItems.RecycleBinFull();
+            var full = RecycleBinWatch.Request();      // 2.4.6: asked once for all organizers, on a worker thread
+            if (full.HasValue) ApplyBin(full.Value);
+        }
+
+        void ApplyBin(bool full)
+        {
             if (binFull.HasValue && binFull.Value != full) items.RefreshIcon(SystemItems.RecycleBin.Path);
             binFull = full;
         }
 
-        internal void TestCheckRecycleBin() { CheckRecycleBin(); }
+        internal void TestCheckRecycleBin() { if (!HasItem(SystemItems.RecycleBin.Path)) { binFull = null; return; } ApplyBin(SystemItems.RecycleBinFull()); }
 
         void Refresh()
         {
@@ -604,7 +612,7 @@ namespace ClearDesk
             if (AdminRun.Supported(path)) { var admin = Item("以管理员身份运行", delegate { AdminRun.Run(path); }); admin.Tag = "admin"; menu.Items.Add(admin); }
             if (SystemItems.IsRecycleBin(path))
             {
-                var empty = Item("清空回收站", delegate { if (SystemItems.Empty(new System.Windows.Interop.WindowInteropHelper(this).Handle)) { binFull = null; CheckRecycleBin(); } });
+                var empty = Item("清空回收站", delegate { if (SystemItems.Empty(new System.Windows.Interop.WindowInteropHelper(this).Handle)) { RecycleBinWatch.Invalidate(); CheckRecycleBin(); } });
                 empty.IsEnabled = SystemItems.RecycleBinFull();
                 menu.Opened += delegate { empty.IsEnabled = SystemItems.RecycleBinFull(); };
                 menu.Items.Add(empty);

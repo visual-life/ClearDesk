@@ -756,23 +756,43 @@ namespace ClearDesk
 
         void OnNetwork(object sender) { Dispatcher.BeginInvoke(new Action(ReadWifi)); }
 
+        // 2.4.6: the connection profiles are read on a worker thread (the WinRT call took 30-40 ms and froze the widgets and animations every 20 s)
+        bool wifiReading, wifiAgain;
         void ReadWifi()
+        {
+            if (Program.Rendering) { ApplyWifi(QueryWifi()); return; }
+            if (wifiReading) { wifiAgain = true; return; }
+            wifiReading = true;
+            Task.Run(() => PerfTrace.Time("QuickControls.QueryWifi", QueryWifi)).ContinueWith(t =>
+            {
+                wifiReading = false;
+                if (WasClosed) return;
+                if (t.Status == TaskStatus.RanToCompletion) ApplyWifi(t.Result);
+                if (wifiAgain) { wifiAgain = false; ReadWifi(); }
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+
+        static Tuple<bool, string, int?> QueryWifi()
         {
             try
             {
-                bool connected = false; string name = null; int? signalBars = null;
                 foreach (var p in Windows.Networking.Connectivity.NetworkInformation.GetConnectionProfiles())
                 {
                     if (!p.IsWlanConnectionProfile || p.GetNetworkConnectivityLevel() == Windows.Networking.Connectivity.NetworkConnectivityLevel.None) continue;
-                    connected = true;
+                    string name = null;
                     try { name = p.WlanConnectionProfileDetails.GetConnectedSsid(); } catch { }
                     if (string.IsNullOrEmpty(name)) name = p.ProfileName;
-                    var b = p.GetSignalBars(); if (b.HasValue) signalBars = b.Value;
-                    break;
+                    var b = p.GetSignalBars();
+                    return Tuple.Create(true, name, b.HasValue ? (int?)b.Value : null);
                 }
-                wifiConnected = connected; ssid = name; bars = signalBars;
+                return Tuple.Create(false, (string)null, (int?)null);
             }
-            catch (Exception e) { Program.Log(e); }
+            catch (Exception e) { Program.Log(e); return null; }
+        }
+
+        void ApplyWifi(Tuple<bool, string, int?> read)
+        {
+            if (read != null) { wifiConnected = read.Item1; ssid = read.Item2; bars = read.Item3; }
             ShowWifi();
         }
 

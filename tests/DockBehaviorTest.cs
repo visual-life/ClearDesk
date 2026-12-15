@@ -64,6 +64,21 @@ namespace ClearDesk
                     }));
                 };
             }
+            if (Environment.GetCommandLineArgs().Contains("--tray-icon-fixture"))
+            {
+                // 2.4.6: a tray icon without a name (like QQNT's). Clicking it shows the window from inside the program, like QQ does.
+                int self = Process.GetCurrentProcess().Id;
+                var icon = new System.Windows.Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "", Visible = true };
+                icon.Click += delegate
+                {
+                    window.Show(); window.Activate();
+                    File.WriteAllText(FixtureHandleFile(self) + ".shown", "tray click");
+                };
+                var quit = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+                quit.Tick += delegate { if (File.Exists(FixtureHandleFile(self) + ".quit")) { icon.Visible = false; icon.Dispose(); app.Shutdown(); } };
+                quit.Start();
+                app.Exit += delegate { try { icon.Visible = false; icon.Dispose(); } catch { } };
+            }
             if (Environment.GetCommandLineArgs().Contains("--hidden-fixture"))
             {
                 window.Content = null;

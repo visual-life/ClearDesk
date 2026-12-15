@@ -217,9 +217,10 @@ namespace ClearDesk
                 running.ActivateOrLaunch(entry);
                 await Task.WhenAny(wakeResult.Task, Task.Delay(3500));
                 await Task.Delay(100);
-                check(wakeResult.Task.IsCompleted && wakeResult.Task.Result == TrayWakeResult.Woken && iconAttempts == 1
-                    && Native.IsWindowVisible(main) && !Native.IsWindowVisible(helper) && launches == 0 && notices == 0,
-                    appName + " reopens its original window after an unread alert without a new login or helper window");
+                // 2.4.6: when the tray icon cannot be clicked, the hidden window is NOT shown from outside (QQNT froze that way); the Dock tells the user
+                check(wakeResult.Task.IsCompleted && wakeResult.Task.Result == TrayWakeResult.Unavailable && iconAttempts == 1
+                    && !Native.IsWindowVisible(main) && !Native.IsWindowVisible(helper) && launches == 0 && notices == 1,
+                    appName + " 2.4.6: tray icon not found after an unread alert: no window is forced open, no new login, one notice");
             }
             finally { if (!child.HasExited) child.Kill(); }
         }

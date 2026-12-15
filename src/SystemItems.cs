@@ -54,7 +54,8 @@ namespace ClearDesk
         }
 
         // ---- recycle bin
-        internal static Func<bool> RecycleBinFull = DefaultFull;
+        internal static readonly Func<bool> ShellRecycleBinFull = DefaultFull;      // 2.4.6: RecycleBinWatch watches the folders only for the real answer
+        internal static Func<bool> RecycleBinFull = ShellRecycleBinFull;
         static bool DefaultFull()
         {
             try { var info = new RBINFO { size = Marshal.SizeOf(typeof(RBINFO)) }; return SHQueryRecycleBin(null, ref info) == 0 && info.items > 0; } catch { return false; }

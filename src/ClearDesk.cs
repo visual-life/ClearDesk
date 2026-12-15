@@ -160,7 +160,8 @@ namespace ClearDesk
             }
 
             if (args.Length > 0 && args[0] == "--flash-helper") { TestHelpers233.RunFlash(args); return; }       // 2.3.3: test helper — a window that flashes its taskbar button (isolated)
-            if (args.Length > 0 && args[0] == "--tray-diag236") { TrayNames.RunDiag(args); return; }          // 2.3.6: read-only dump of what the 托盘图标 page would list
+            if (args.Length > 0 && args[0] == "--tray-diag236") { TrayNames.RunDiag(args); return; }
+            if (args.Length > 0 && args[0] == "--tray-blink-diag") { TrayBlink.RunDiag(args); return; }       // 2.4.6: read-only: does the tray blink watcher hear QQ / WeChat blinking          // 2.3.6: read-only dump of what the 托盘图标 page would list
             if (args.Length > 0 && args[0] == "--tray-helper") { TestHelpers233.RunTray(args); return; }         // 2.3.3: test helper — a program with its own tray icon (isolated)
             if (args.Length > 0 && args[0] == "--guard")
             {
@@ -258,6 +259,7 @@ namespace ClearDesk
             {
                 FlushSave();
                 Quitting = true;
+                try { TrayBlink.Stop(); } catch { }
                 if (Services != null)
                     Services.Dispose();
                 if (tray != null)
@@ -292,6 +294,7 @@ namespace ClearDesk
             refresh.Start();
             if (!Preview) { try { OtherInstances.Watch(); } catch (Exception e) { Log(e); } }      // 2.3.1: an older copy started after this one
             if (!Preview) { try { Attention.Start(); } catch (Exception e) { Log(e); } }      // 2.3.3: taskbar flash → Dock pulse
+            if (!Preview) { try { TrayBlink.Start(); } catch (Exception e) { Log(e); } }      // 2.4.6: QQ / WeChat tray icon blinking → Dock pulse
             try { DesktopKeeper.Start(); } catch (Exception e) { Log(e); }      // 2.2.5: widgets stay on 显示桌面 / Win+D
             MemoryTrim.Start();
             if (!Preview)
@@ -322,7 +325,7 @@ namespace ClearDesk
                 Rebuild();
             }
 
-            if (requested == null && pinRequest.Count == 0 && !args.Contains("--lyrics-test") && !args.Contains("--weather-test") && !args.Contains("--popup-benchmark") && !args.Contains("--perf231") && !args.Contains("--startup") && !args.Contains("--benchmark") && !args.Contains("--integration-test") && !args.Contains("--regression-test") && !args.Contains("--update-e2e"))
+            if (requested == null && pinRequest.Count == 0 && !PerfTrace.Asked && !args.Contains("--lyrics-test") && !args.Contains("--weather-test") && !args.Contains("--popup-benchmark") && !args.Contains("--perf231") && !args.Contains("--startup") && !args.Contains("--benchmark") && !args.Contains("--integration-test") && !args.Contains("--regression-test") && !args.Contains("--update-e2e"))
                 ShowSettings();
             if (args.Contains("--popup-benchmark"))
                 PopupBenchmark.Start();
@@ -379,6 +382,7 @@ namespace ClearDesk
                 rt.Start();
             }
 
+            try { PerfTrace.StartIfAsked(); } catch (Exception e) { Log(e); }      // 2.4.6: CLEARDESK_PERF_TRACE=seconds[,exit]
             App.Run();
             mutex.ReleaseMutex();
             mutex.Dispose();
@@ -1195,6 +1199,7 @@ namespace ClearDesk
                 V211Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
                 V220Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
                 V245Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
+                V246Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
                 var d = new DateTime(2026, 10, 19);
                 string lunar = CalendarWindow.Lunar(d);
                 if (string.IsNullOrEmpty(lunar))

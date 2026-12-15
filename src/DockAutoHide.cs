@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -20,7 +21,7 @@ namespace ClearDesk
         readonly DockWindow dock;
         readonly uint own = (uint)Process.GetCurrentProcess().Id;
         Native.EventProc proc;
-        IntPtr locationHook, stateHook;
+        readonly List<IntPtr> hooks = new List<IntPtr>();
         DispatcherTimer debounce, pointer;
         DateTime leftAt = DateTime.MaxValue;
         bool disposed;
@@ -48,13 +49,21 @@ namespace ClearDesk
             pointer.Tick += delegate { Pointer(); };
             proc = delegate (IntPtr hook, uint evt, IntPtr h, int obj, int child, uint thread, uint time)
             {
+                PerfTrace.Count("DockAutoHide", evt);
                 if (disposed || obj != 0 || child != 0) return;
                 if (evt == 0x800B && !Program.S.DockAutoHide) return;
                 if (!debounce.IsEnabled) debounce.Start();
             };
-            // foreground, minimize start/end, show/hide/destroy, and window moves (debounced; filtered to whole windows)
-            stateHook = Native.SetWinEventHook(3, 0x17, IntPtr.Zero, proc, 0, 0, 2);
-            locationHook = Native.SetWinEventHook(0x8001, 0x800B, IntPtr.Zero, proc, 0, 0, 2);
+            // foreground, move/size end, minimize start/end, destroy/show/hide, and window moves (debounced; filtered to whole windows).
+            // 2.4.6: only these. The old ranges (system events 3-0x17, object events 0x8001-0x800B) also brought every focus, selection, state,
+            // mouse-capture and scrolling change of every program to ClearDesk's UI thread.
+            foreach (var range in new[] { new[] { 3u, 3u }, new[] { 0xBu, 0xBu }, new[] { 0x16u, 0x17u }, new[] { 0x8001u, 0x8003u }, new[] { 0x800Bu, 0x800Bu } })
+            {
+                var h = Native.SetWinEventHook(range[0], range[1], IntPtr.Zero, proc, 0, 0, 2);
+                if (h != IntPtr.Zero) hooks.Add(h);
+            }
+            dock.SizeChanged += delegate { placeAge = -1; };
+            dock.LocationChanged += delegate { placeAge = -1; };
             Evaluate();
         }
 
@@ -147,12 +156,16 @@ namespace ClearDesk
             else pointer.Stop();
         }
 
+        // 2.4.6: the Dock's place and its monitor are worked out again only when the Dock moved or changed size, or every 2 s (they were worked out on
+        // every check, 8 times a second, while the Dock was hidden)
+        int placeAge = -1, placeBottom; Native.RECT placeArea;
         void Pointer()
         {
             if (disposed || dock.WasClosed) return;
             var p = Forms.Cursor.Position;
-            int monitorBottom = dock.Geometry().Monitor.B;
-            var area = ShownRect();
+            if (placeAge < 0 || ++placeAge > 16) { placeBottom = dock.Geometry().Monitor.B; placeArea = ShownRect(); placeAge = 0; }
+            int monitorBottom = placeBottom;
+            var area = placeArea;
             if (Hidden)
             {
                 if (InSummonZone(p.X, p.Y, area.L, area.R, monitorBottom))
@@ -196,9 +209,8 @@ namespace ClearDesk
             if (debounce != null) debounce.Stop();
             if (pointer != null) pointer.Stop();
             if (showDelay != null) showDelay.Stop();
-            if (stateHook != IntPtr.Zero) Native.UnhookWinEvent(stateHook);
-            if (locationHook != IntPtr.Zero) Native.UnhookWinEvent(locationHook);
-            stateHook = locationHook = IntPtr.Zero;
+            foreach (var h in hooks) Native.UnhookWinEvent(h);
+            hooks.Clear();
             if (Hidden && !dock.WasClosed) { dock.BeginAnimation(Window.TopProperty, null); dock.Top = dock.ShownTop; }
             Hidden = false;
         }
