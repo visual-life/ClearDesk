@@ -43,6 +43,27 @@ namespace ClearDesk
             timer.Start();
             bool cancelOnce = Environment.GetCommandLineArgs().Contains("--cancel-close-once");
             window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if(cancelOnce) { e.Cancel=true; cancelOnce=false; } };
+            if (Environment.GetCommandLineArgs().Contains("--tray-resident-fixture"))
+            {
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                var helper = new Window { Title = "Hidden account helper", Width = 360, Height = 220 };
+                var notification = new Window { Title = "New message", Width = 148, Height = 95, ResizeMode = ResizeMode.NoResize };
+                window.ContentRendered += delegate
+                {
+                    var helperHandle = new WindowInteropHelper(helper).EnsureHandle();
+                    File.WriteAllText(FixtureHandleFile(Process.GetCurrentProcess().Id) + ".helper", helperHandle.ToInt64().ToString());
+                    WriteFixtureHandle(window);
+                };
+                window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+                {
+                    e.Cancel = true;
+                    window.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        window.Hide();
+                        notification.Show();
+                    }));
+                };
+            }
             if (Environment.GetCommandLineArgs().Contains("--hidden-fixture"))
             {
                 window.Content = null;

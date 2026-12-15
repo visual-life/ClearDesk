@@ -43,6 +43,7 @@ namespace ClearDesk
         public AppIdentity Identity;
         public readonly List<IntPtr> Windows = new List<IntPtr>();
         public readonly Dictionary<IntPtr, uint> WindowProcesses = new Dictionary<IntPtr, uint>();
+        internal DockTrayWake.SeenWindow[] TrayWindows = new DockTrayWake.SeenWindow[0];
         public string Title;
         public bool InTray;
         public IntPtr Preferred;
@@ -166,7 +167,7 @@ namespace ClearDesk
         readonly HashSet<string> activating = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         internal IWindowOps Ops = WinOps.Instance;
         internal Func<string, Task> OpenLaunchItem = path => Program.OpenItemAsync(path);
-        internal Func<DockEntry, AppIdentity, TrayWakeResult> WakeTray = DockTrayWake.TryWake;
+        internal Func<DockEntry, RunningApp, TrayWakeResult> WakeTray = DockTrayWake.TryWake;
         internal Func<uint, List<string>> AncestorLookup = pid => ProcessTree.AncestorExes(pid, 4);
         List<string> AncestorsOf(uint pid)
         {
@@ -314,18 +315,21 @@ namespace ClearDesk
             }, IntPtr.Zero);
             foreach (var handle in windowMetadata.Keys.Where(h => !seen.Contains(h)).ToArray()) windowMetadata.Remove(handle);
             foreach (var handle in hosted.Keys.Where(h => !seen.Contains(h)).ToArray()) hosted.Remove(handle);
+            foreach (var app in groups.Values)
+            {
+                IntPtr preferred;
+                app.Preferred = recent.TryGetValue(app.Identity.Key, out preferred) && app.Windows.Contains(preferred) ? preferred : app.Windows.FirstOrDefault();
+                if (DockTrayWake.IsKnown(app.Identity))
+                    app.TrayWindows = app.Windows.OrderByDescending(hwnd => hwnd == app.Preferred)
+                        .Select(hwnd => DockTrayWake.SeenWindow.Capture(hwnd, app.WindowProcesses[hwnd]))
+                        .Where(window => window != null).Take(4).ToArray();
+            }
             KeepTrayResidents(groups, trayResidents, DockTrayWake.IsProcess);
             order.RemoveAll(k => !groups.ContainsKey(k));
             foreach (string key in groups.Keys)
                 if (!order.Contains(key))
                     order.Add(key);
             var snapshot = order.Select(k => groups[k]).ToList();
-            foreach (var app in snapshot)
-            {
-                IntPtr preferred;
-                app.Preferred = recent.TryGetValue(app.Identity.Key, out preferred) && app.Windows.Contains(preferred) ? preferred : app.Windows.FirstOrDefault();
-            }
-
             foreach (var key in recent.Keys.Where(k => !groups.ContainsKey(k)).ToArray())
                 recent.Remove(key);
             return snapshot;
@@ -335,13 +339,29 @@ namespace ClearDesk
             Func<uint, string, bool> isProcess)
         {
             foreach (var app in groups.Values.Where(a => DockTrayWake.IsKnown(a.Identity)))
+            {
+                RunningApp previous;
+                if (residents.TryGetValue(app.Identity.Key, out previous))
+                {
+                    var handles = new HashSet<IntPtr>(app.TrayWindows.Select(window => window.Handle));
+                    app.TrayWindows = app.TrayWindows.Concat(previous.TrayWindows
+                        .Where(window => window.StillMatches() && handles.Add(window.Handle))).Take(4).ToArray();
+                }
                 residents[app.Identity.Key] = app;
+            }
             foreach (var key in residents.Keys.Where(k => !groups.ContainsKey(k)).ToArray())
             {
                 var resident = residents[key];
-                var pidStillThere = resident.WindowProcesses.Values.Distinct().Any(pid => isProcess(pid, resident.Identity.Exe));
+                var pidStillThere = resident.WindowProcesses.Values.Concat(resident.TrayWindows.Select(window => window.ProcessId))
+                    .Distinct().Any(pid => isProcess(pid, resident.Identity.Exe));
                 if (!pidStillThere) { residents.Remove(key); continue; }
-                groups.Add(key, new RunningApp { Identity = resident.Identity, Title = resident.Title, InTray = true });
+                groups.Add(key, new RunningApp
+                {
+                    Identity = resident.Identity,
+                    Title = resident.Title,
+                    InTray = true,
+                    TrayWindows = resident.TrayWindows
+                });
             }
         }
 
@@ -473,7 +493,7 @@ namespace ClearDesk
                 if (result == DockRestorer.Result.Gone)
                 {
                     var knownApp = FindApp(entry.Identity, null) ?? app;
-                    var wake = await Task.Run(() => disposed ? TrayWakeResult.Unavailable : WakeTray(entry, knownApp?.Identity));
+                    var wake = await Task.Run(() => disposed ? TrayWakeResult.Unavailable : WakeTray(entry, knownApp));
                     if (disposed) return;
                     if (wake == TrayWakeResult.NotApplicable) await Launch(entry);
                     else if (wake == TrayWakeResult.Unavailable) ActivationNotice?.Invoke("应用已在后台运行，未能唤回托盘窗口");
@@ -515,7 +535,9 @@ namespace ClearDesk
             return Task.Run(delegate
             {
                 if (disposed) return DockRestorer.Result.Failed;
-                var windows = app.Windows.Where(window => MatchesWindow(app, window, ops)).ToList();
+                // A message popup may appear in the window list while the known main window is in the tray.
+                var windows = app.Windows.Where(window => MatchesWindow(app, window, ops)
+                    && (app.TrayWindows.Length == 0 || ops.IsIconic(window) || DockTrayWake.LooksLikeMainWindow(window))).ToList();
                 if (windows.Count == 0) return DockRestorer.Result.Gone;
                 IntPtr target;
                 IntPtr preferred = windows.Contains(app.Preferred) ? app.Preferred : windows[0];

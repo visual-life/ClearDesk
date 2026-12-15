@@ -49,6 +49,9 @@ namespace ClearDesk
             check(DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "QQ：已登录" }, entries)
                 && !DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "QQ 音乐" }, entries),
                 "Dock recognizes a QQ account tooltip and rejects a similarly named tray icon");
+            check(DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "QQ 有 3 条新消息" }, entries)
+                && !DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "QQ 音乐 3 条新消息" }, entries),
+                "QQ unread status is matched without confusing QQ Music");
             check(DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "", Png = Pic(255, 0) }, entries)
                 && !DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "", Png = Pic(0, 255) }, entries),
                 "Dock can identify a nameless QQ icon by its executable's registered tray image");
@@ -69,6 +72,10 @@ namespace ClearDesk
             check(DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "微信" }, entries)
                 && !DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "微信键盘" }, entries),
                 "the WeChat tray label does not accidentally match WeChat Keyboard");
+            check(DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "微信 99+ 条未读消息" }, entries)
+                && DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "WeChat, 2 unread messages" }, entries)
+                && !DockTrayWake.MatchesIcon(target, new TrayAccess.RawIcon { Full = "微信键盘 新消息" }, entries),
+                "WeChat unread suffixes in Chinese and English preserve exact app matching");
 
             var visible = new RunningApp { Identity = qq, Title = "QQ" };
             visible.WindowProcesses[(IntPtr)9] = 7;
@@ -130,6 +137,8 @@ namespace ClearDesk
         {
             Rules(check);
             await CheckRealProcessIdentity(check);
+            await CheckMessageAfterClose("Weixin", check);
+            await CheckMessageAfterClose("QQ", check);
             await Route(TrayWakeResult.Woken, check);
             await Route(TrayWakeResult.Unavailable, check);
             await Route(TrayWakeResult.NotApplicable, check);
@@ -153,6 +162,64 @@ namespace ClearDesk
                     "the background app is matched by both its live process and exact executable path");
                 var other = DockTrayWake.FindTarget(Identity(Path.Combine(Program.Base, "different-install", "Weixin.exe")), null);
                 check(!other.Processes.ContainsKey((uint)child.Id), "another installation with the same executable name is excluded");
+                var hwnd = new IntPtr(long.Parse(File.ReadAllText(marker)));
+                var untracked = new DockEntry { Identity = Identity(exe) };
+                var result = await Task.Run(() => DockTrayWake.TryWake(untracked, null, (t, items) => TrayWakeResult.Unavailable));
+                check(result == TrayWakeResult.Unavailable && !Native.IsWindowVisible(hwnd),
+                    "a matching process alone never exposes a hidden window that was never tracked");
+            }
+            finally { if (!child.HasExited) child.Kill(); }
+        }
+
+        static async Task CheckMessageAfterClose(string appName, Action<bool, string> check)
+        {
+            string folder = Path.Combine(Program.Base, "tray-message-fixture", appName);
+            Directory.CreateDirectory(folder);
+            string exe = Path.Combine(folder, appName + ".exe");
+            File.Copy(Path.Combine(Program.Base, "ClearDesk.exe"), exe, true);
+            File.Copy(Path.Combine(Program.Base, "ClearDesk.exe.config"), exe + ".config", true);
+            using (var child = Process.Start(new ProcessStartInfo(exe, "--dock-fixture --tray-resident-fixture") { UseShellExecute = false }))
+            using (var running = new RunningApps())
+            try
+            {
+                string marker = Path.Combine(folder, "dock-fixture-" + child.Id + ".hwnd");
+                for (int i = 0; i < 60 && !File.Exists(marker); i++) await Task.Delay(50);
+                check(File.Exists(marker), appName + " visible tray-app fixture initialized");
+                var main = new IntPtr(long.Parse(File.ReadAllText(marker)));
+                var helper = new IntPtr(long.Parse(File.ReadAllText(marker + ".helper")));
+                running.Refresh();
+                var visible = running.Apps.FirstOrDefault(app => app.Windows.Contains(main));
+                check(visible != null && visible.TrayWindows.Length == 1 && visible.TrayWindows[0].Handle == main,
+                    appName + " records the visible main window before close");
+                Native.PostMessage(main, 0x10, IntPtr.Zero, IntPtr.Zero);
+                for (int i = 0; i < 30 && Native.IsWindowVisible(main); i++) await Task.Delay(50);
+                await Task.Delay(150);
+                running.Refresh();
+                var entry = running.Entries(new string[0]).Single(item => AppIdentity.Matches(item.Identity, visible.Identity));
+                check(!Native.IsWindowVisible(main) && entry.Running.TrayWindows.Any(window => window.Handle == main),
+                    appName + " keeps the original window reference after close-to-tray and a notification");
+                var wakeResult = new TaskCompletionSource<TrayWakeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int launches = 0, notices = 0, iconAttempts = 0;
+                running.OpenLaunchItem = path => { launches++; return Task.CompletedTask; };
+                running.ActivationNotice += message => notices++;
+                running.WakeTray = (clicked, observed) =>
+                {
+                    var result = DockTrayWake.TryWake(clicked, observed, (target, entries) =>
+                    {
+                        iconAttempts++;
+                        // Simulate the tray item losing its usual label/picture while showing an unread alert.
+                        var redraw = new TrayAccess.RawIcon { Full = "New message from a contact" };
+                        return DockTrayWake.MatchesIcon(target, redraw, new List<NotifyEntry>()) ? TrayWakeResult.Woken : TrayWakeResult.Unavailable;
+                    });
+                    wakeResult.TrySetResult(result);
+                    return result;
+                };
+                running.ActivateOrLaunch(entry);
+                await Task.WhenAny(wakeResult.Task, Task.Delay(3500));
+                await Task.Delay(100);
+                check(wakeResult.Task.IsCompleted && wakeResult.Task.Result == TrayWakeResult.Woken && iconAttempts == 1
+                    && Native.IsWindowVisible(main) && !Native.IsWindowVisible(helper) && launches == 0 && notices == 0,
+                    appName + " reopens its original window after an unread alert without a new login or helper window");
             }
             finally { if (!child.HasExited) child.Kill(); }
         }
