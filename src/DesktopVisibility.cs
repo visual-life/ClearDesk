@@ -41,7 +41,7 @@ namespace ClearDesk
             minimizeHook = Native.SetWinEventHook(0x16, 0x17, IntPtr.Zero, callback, 0, 0, 0);
             fallback = new DispatcherTimer(DispatcherPriority.Background)
             {
-                Interval = TimeSpan.FromMilliseconds(100)
+                Interval = TimeSpan.FromMilliseconds(FallbackMs)
             };
             fallback.Tick += delegate
             {
@@ -88,15 +88,51 @@ namespace ClearDesk
             return !ShouldHide(rect, new Native.RECT { L = monitor.Left, T = monitor.Top, R = monitor.Right, B = monitor.Bottom }, IsZoomed(foreground), sameMonitor);
         }
 
+        // 2.4.5: switching, minimizing and restoring windows are reported by the hooks. The timer is only there for a window that is maximized or made
+        // full screen in place, or that closes while the taskbar has the focus. When the foreground window and the window that hid the Dock look exactly
+        // as they did at the last check, nothing is classified again (it was every 100 ms, with two monitor lookups each time).
+        internal const int FallbackMs = 200;
+        internal struct Look
+        {
+            public IntPtr Foreground, Blocker; public Native.RECT ForegroundRect, BlockerRect; public bool ForegroundZoomed, ForegroundIconic, BlockerAlive, BlockerZoomed, DockVisible;
+            internal bool SameAs(Look o)
+            {
+                return Foreground == o.Foreground && Blocker == o.Blocker && ForegroundZoomed == o.ForegroundZoomed && ForegroundIconic == o.ForegroundIconic && BlockerAlive == o.BlockerAlive
+                    && BlockerZoomed == o.BlockerZoomed && DockVisible == o.DockVisible && Same(ForegroundRect, o.ForegroundRect) && Same(BlockerRect, o.BlockerRect);
+            }
+            static bool Same(Native.RECT a, Native.RECT b) { return a.L == b.L && a.T == b.T && a.R == b.R && a.B == b.B; }
+        }
+        Look seen; bool haveSeen;
+        internal int Classified;      // tests: how often the foreground was classified
+
+        Look Current()
+        {
+            var look = new Look { Foreground = Native.GetForegroundWindow(), Blocker = blocker, DockVisible = dock.IsVisible };
+            if (look.Foreground != IntPtr.Zero)
+            {
+                Native.GetWindowRect(look.Foreground, out look.ForegroundRect);
+                look.ForegroundZoomed = IsZoomed(look.Foreground); look.ForegroundIconic = Native.IsIconic(look.Foreground);
+            }
+            if (blocker != IntPtr.Zero && (look.BlockerAlive = Native.IsWindow(blocker)))
+            {
+                Native.GetWindowRect(blocker, out look.BlockerRect);
+                look.BlockerZoomed = IsZoomed(blocker);
+            }
+            return look;
+        }
+
         public void Update()
         {
-            ApplyForeground(Native.GetForegroundWindow());
+            var look = Current();
+            if (haveSeen && look.SameAs(seen)) return;
+            ApplyForeground(look.Foreground);
         }
 
         internal void ApplyForeground(IntPtr foreground, bool windowEvent = false)
         {
             if (disposed || dock.WasClosed)
                 return;
+            Classified++;
             bool foregroundChanged = previousForeground != foreground;
             previousForeground = foreground;
             bool? state = Classify(foreground);
@@ -132,6 +168,7 @@ namespace ClearDesk
             }
             dock.SyncBackdrop();
             if (foregroundChanged || windowEvent) dock.RequestBackdropRefresh();
+            seen = Current(); haveSeen = true;
         }
 
         public void Dispose()

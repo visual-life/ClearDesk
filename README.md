@@ -2,7 +2,7 @@
 
 # ClearDesk
 
-轻量 Windows 桌面整理工具，使用 C#、WPF 和 .NET Framework 4.8 构建。当前源码版本 **2.4.4**，维护者 [visual-life](https://github.com/visual-life)。
+轻量 Windows 桌面整理工具，使用 C#、WPF 和 .NET Framework 4.8 构建。当前源码版本 **2.4.5**，维护者 [visual-life](https://github.com/visual-life)。
 
 <img src="docs/images/overview.gif" width="900" alt="ClearDesk 2.0.2 桌面总览：收纳格、音乐、天气、时钟组件与 Dock">
 
@@ -23,6 +23,7 @@
 
 | 版本 | 日期 | 主要变化 |
 | --- | --- | --- |
+| **2.4.5** | 2026-12-14 | 收纳格之间拖动图标、自动移除已删除或已卸载的项目、自动归纳、宽度调节更明显；开机后立即启动；更省电；默认更新源改为 cleardesk.cn |
 | **2.4.4** | 2026-11-28 | 修复 QQ、微信收进托盘并收到消息后，Dock 可能无法唤回窗口的问题 |
 | **2.4.3** | 2026-11-23 | 修复关闭应用后 Dock 收窄时的闪动 |
 | **2.4.2** | 2026-11-23 | 修复打开、切换和从托盘唤回应用时 Dock 的短暂闪动 |
@@ -63,13 +64,13 @@
 
 ## 下载
 
-使用 **2.4.4** 发布包时，完整解压后运行 `ClearDesk.exe`。升级前退出旧版本，保留包内的 `taskbar` 文件夹、`taskbar-factory.zip` 和 `ClearDeskShell.*`、`ClearDeskSign.exe`、`enable-menu.ps1`、`disable-menu.ps1`。已有设置会继续使用。需要 Windows 和 .NET Framework 4.8，一级右键菜单需要 Windows 11。
+使用 **2.4.5** 发布包时，完整解压后运行 `ClearDesk.exe`。升级前退出旧版本，保留包内的 `taskbar` 文件夹、`taskbar-factory.zip` 和 `ClearDeskShell.*`、`ClearDeskSign.exe`、`enable-menu.ps1`、`disable-menu.ps1`。已有设置会继续使用。需要 Windows 和 .NET Framework 4.8，一级右键菜单需要 Windows 11。
 
 发行包见 [Releases](https://github.com/visual-life/ClearDesk/releases)。历史版本：[1.9.1](https://github.com/visual-life/ClearDesk/releases/tag/v1.9.1) · [1.8.2](https://github.com/visual-life/ClearDesk/releases/tag/v1.8.2)。
 
 ## 功能
 
-- 桌面收纳：文件引用、搜索、网格／列表、拖动排序、调整大小和平滑滚动，不移动原文件。
+- 桌面收纳：文件引用、搜索、网格／列表、拖动排序、在收纳格之间拖动、调整大小和平滑滚动，不移动原文件；已删除的文件和已卸载程序的快捷方式自动移除；可按类型自动归纳桌面项目（2.4.5）。
 - 收纳等桌面组件支持两种材质：实时透明玻璃，以及与桌面位置对齐的静态壁纸磨砂；文字和图标保持清晰。
 - 便签：多行编辑、自动保存、可建多张，6 种颜色，右下角调整大小，悬停 × 删除。
 - 新建组件：桌面右键（Windows 11 可放在第一层）、组件右键和托盘菜单都能新建便签、收纳格、时钟等组件。
@@ -140,7 +141,7 @@ Windows 11 一级右键菜单组件（`shell/`）需要 Visual Studio C++ 工具
 
 - 收纳框雾面使用静态壁纸，不会实时模糊其他应用，也不支持动态视频壁纸；启动台可选实时模糊。
 - Dock 磨砂使用 Windows 合成背景，外观受系统透明效果和节能策略影响；当前已在本机 Windows 11 验证，Windows 10 兼容路径尚未实测。详见 [Dock 材质说明](docs/DOCK-MATERIALS.md)。
-- Dock 以可见顶层窗口识别运行状态，包括最小化窗口；仅留在后台或托盘的程序不显示运行小点。
+- Dock 以可见顶层窗口识别运行状态，包括最小化窗口；仅留在后台或托盘的程序不显示运行小点（QQ、微信例外：2.4.1 起收进托盘后仍显示）。
 - 若最小化后另一个最大化窗口成为前台，Dock 会继续隐藏。
 - 特殊启动器、浏览器应用、权限不同的窗口以及多显示器缩放组合可能需要适配。
 - 性能基准中的 WPF 渲染回调间隔并非显示器 FPS；1.5.1 优化了首次布局和打开耗时，不代表所有机器上帧率都会提高。

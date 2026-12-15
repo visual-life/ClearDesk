@@ -72,6 +72,12 @@ namespace ClearDesk
         public Action<string> Open;
         public Func<string, ContextMenu> MenuFor;
         public Action<string, string> Reorder;
+        // 2.4.5: dragging a reference to another organizer. Owner = this organizer's id (sent with the drag); Receive(path, fromOwner, beforePath) takes a reference
+        // that was dragged here from another organizer and dropped on one of this grid's items.
+        public string Owner;
+        public Action<string, string, string> Receive;
+        internal const string ReferenceFormat = "ClearDesk.Reference", OwnerFormat = "ClearDesk.ReferenceOwner";
+        double snapScale = 1;
         public FluidGrid()
         {
             UseLayoutRounding = true;
@@ -261,17 +267,27 @@ namespace ClearDesk
                 if ((p - down).Length < 8)
                     return;
                 dragged = true;
-                var data = new DataObject("ClearDesk.Reference", path);
-                DragDrop.DoDragDrop(tile.Button, data, DragDropEffects.Move);
+                var data = new DataObject(ReferenceFormat, path);
+                data.SetData(OwnerFormat, Owner ?? "");
+                tile.Host.Opacity = .45;
+                try { DragDrop.DoDragDrop(tile.Button, data, DragDropEffects.Move); }
+                finally { tile.Host.Opacity = 1; }
                 FluidUI.Animate(tile.Icon, 1, 1, 180);
+            };
+            tile.Button.DragOver += delegate (object sender, DragEventArgs e)
+            {
+                if (!e.Data.GetDataPresent(ReferenceFormat)) return;
+                e.Effects = DragDropEffects.Move;
+                e.Handled = true;
             };
             tile.Button.Drop += delegate (object sender, DragEventArgs e)
             {
-                if (e.Data.GetDataPresent("ClearDesk.Reference") && Reorder != null)
-                {
-                    Reorder((string)e.Data.GetData("ClearDesk.Reference"), path);
-                    e.Handled = true;
-                }
+                if (!e.Data.GetDataPresent(ReferenceFormat)) return;
+                string moved = (string)e.Data.GetData(ReferenceFormat);
+                string from = e.Data.GetDataPresent(OwnerFormat) ? (string)e.Data.GetData(OwnerFormat) : null;
+                if (Owner != null && from != null && from != Owner && Receive != null) Receive(moved, from, path);
+                else if (Reorder != null) Reorder(moved, path);
+                e.Handled = true;
             };
             return tile;
         }
@@ -293,6 +309,7 @@ namespace ClearDesk
             if (ActualWidth < 1)
                 return;
             double width = ActualWidth;
+            snapScale = DeviceScale();
             Columns = listMode ? 1 : Math.Max(1, (int)(width / CellMinimum));
             double cell = width / Columns;
             double row = listMode ? 48 : RowHeight;
@@ -366,6 +383,7 @@ namespace ClearDesk
                 return;
             double dt = last == TimeSpan.Zero ? 1.0 / 60 : Math.Min(.05, (now - last).TotalSeconds);
             last = now;
+            snapScale = DeviceScale();
             double blend = 1 - Math.Exp(-19 * dt);
             bool moving = false;
             foreach (var t in tiles)
@@ -401,15 +419,22 @@ namespace ClearDesk
                 Stop();
         }
 
-        double Snap(double value)
+        double DeviceScale()
         {
             var source = PresentationSource.FromVisual(this);
-            double scale = source == null ? 1 : source.CompositionTarget.TransformToDevice.M11;
+            return source == null || source.CompositionTarget == null ? 1 : source.CompositionTarget.TransformToDevice.M11;
+        }
+
+        // 2.4.5: the device scale is read once per frame / layout pass (it was looked up for every tile on every animation frame)
+        double Snap(double value)
+        {
+            double scale = snapScale > 0 ? snapScale : 1;
             return Math.Round(value * scale) / scale;
         }
 
         internal void SettleLayout()
         {
+            snapScale = DeviceScale();
             Reflow();
             Stop();
             foreach (var t in tiles)

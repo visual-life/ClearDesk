@@ -19,7 +19,16 @@ namespace ClearDesk
         static bool busy;
         static DispatcherTimer timer;
         static DateTime nextTry = DateTime.MinValue;
+        static int failures;      // 2.4.5: background checks that failed in a row (reset by a successful check)
         internal static int TestDelaySeconds = -1;
+
+        // 2.4.5: wait longer after each failed background check (1 h, 2 h, 4 h, 8 h, then every CheckIntervalHours) instead of retrying every hour.
+        internal static TimeSpan RetryDelay(int failuresInARow)
+        {
+            int n = Math.Max(1, failuresInARow);
+            double hours = n >= 5 ? CheckIntervalHours : Math.Min(CheckIntervalHours, Math.Pow(2, n - 1));
+            return TimeSpan.FromHours(hours);
+        }
 
         internal static string UpdateDir { get { return UpdateApplier.UpdateDir(Program.Data); } }
         internal static UpdateConfig Config { get { return UpdateSources.ReadConfig(Program.Data, Program.Base); } }
@@ -98,12 +107,21 @@ namespace ClearDesk
             try
             {
                 var r = await CheckAsync();
-                if (!r.Completed) { nextTry = DateTime.UtcNow.AddHours(1); Program.LogText("自动检查更新失败：" + r.Error); return; }
+                if (!r.Completed) { Failed("自动检查更新失败：" + r.Error); return; }
+                failures = 0;
                 Record(r);
                 if (ShouldNotify(r.Manifest, DateTime.UtcNow)) UpdateWindow.ShowFor(r.Manifest, false);
             }
-            catch (Exception e) { Program.Log(e); nextTry = DateTime.UtcNow.AddHours(1); }
+            catch (Exception e) { Program.Log(e); Failed(null); }
             finally { busy = false; }
+        }
+
+        static void Failed(string message)
+        {
+            failures++;
+            var wait = RetryDelay(failures);
+            nextTry = DateTime.UtcNow.Add(wait);
+            if (message != null) Program.LogText(message + "（连续第 " + failures + " 次，" + wait.TotalHours.ToString("0", CultureInfo.InvariantCulture) + " 小时后重试）");
         }
 
         internal static void Remind(UpdateManifest m) { Program.S.RemindAfter = DateTime.UtcNow.AddHours(24).ToString("o", CultureInfo.InvariantCulture); Program.Save(); }

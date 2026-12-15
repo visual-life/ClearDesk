@@ -198,7 +198,8 @@ namespace ClearDesk
 
     internal static class UpdateSources
     {
-        internal static readonly string[] Defaults = { "http://101.200.206.248/versions.json" };
+        // 2.4.5: the maintainer's own domain (HTTPS) comes first; the server's bare IP stays as the fallback for when the name does not resolve.
+        internal static readonly string[] Defaults = { "https://cleardesk.cn/versions.json", "http://101.200.206.248/versions.json" };
         internal const string GithubApi = "https://api.github.com/repos/visual-life/ClearDesk/releases/latest";
         internal const string GithubPage = "https://github.com/visual-life/ClearDesk/releases";
 

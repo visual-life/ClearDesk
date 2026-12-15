@@ -10,7 +10,8 @@ namespace ClearDesk
 {
     // 开机自启动（2.0.9）。登录时由资源管理器读取 HKCU\...\Run 并启动；Windows「启动应用」设置 / 任务管理器 /
     // 安全软件会通过 StartupApproved 把条目标记为已禁用，此时 Run 里仍有值，但不会启动。
-    internal enum StartupMode { None, Registry, Folder }
+    // 2.4.5: Task = a Task Scheduler task that runs at this user's logon (LogonTask). It starts ClearDesk right at logon instead of waiting in Explorer's Run queue.
+    internal enum StartupMode { None, Registry, Folder, Task }
 
     internal sealed class StartupInfo
     {
@@ -28,6 +29,14 @@ namespace ClearDesk
 
         readonly string exe, runKey, approvedRun, approvedFolder, folder;
         internal string Log = "";
+        LogonTask task;      // 2.4.5: null = Run key / Startup folder only (tests that use their own registry keys)
+
+        /// <summary>The manager the app uses: the logon task first, the Run key and the Startup folder when the task cannot be created.</summary>
+        internal static StartupManager ForApp() { return new StartupManager { task = new LogonTask() }; }
+        internal static StartupManager WithTask(LogonTask logonTask, string exePath, string run, string approvedRunKey, string approvedFolderKey, string startupFolder)
+        {
+            return new StartupManager(exePath, run, approvedRunKey, approvedFolderKey, startupFolder) { task = logonTask };
+        }
 
         internal StartupManager(string exePath = null, string run = null, string approvedRunKey = null, string approvedFolderKey = null, string startupFolder = null)
         {
@@ -118,6 +127,16 @@ namespace ClearDesk
         internal StartupInfo Query()
         {
             var info = new StartupInfo { Mode = StartupMode.None };
+            string taskExe, taskArgs; bool taskEnabled;
+            if (task != null && task.Read(out taskExe, out taskArgs, out taskEnabled))
+            {
+                info.Mode = StartupMode.Task; info.Target = taskExe; info.Command = "\"" + taskExe + "\" " + taskArgs;
+                info.DisabledByWindows = !taskEnabled;
+                info.TargetExists = !string.IsNullOrEmpty(taskExe) && File.Exists(taskExe);
+                info.PointsHere = Normalize(taskExe).Equals(Normalize(exe), StringComparison.OrdinalIgnoreCase);
+                info.Exact = taskArgs == Arguments;
+                return info;
+            }
             try
             {
                 using (var k = Registry.CurrentUser.OpenSubKey(runKey))
@@ -156,9 +175,11 @@ namespace ClearDesk
         {
             var q = Query();
             if (q.Mode == StartupMode.None) return IsTemporaryLocation(exe) ? "当前从压缩包或临时目录运行，请先把整个文件夹解压到固定位置再开启。" : "未开启。开启后登录 Windows 时自动启动 ClearDesk。";
+            if (q.DisabledByWindows && q.Mode == StartupMode.Task) return "已设置，但“任务计划程序”里的「" + task.Name + "」被禁用了。把开机自启动关掉再打开即可恢复。";
             if (q.DisabledByWindows) return "已设置，但被 Windows 禁用（任务管理器 / 设置 → 启动应用，或被安全软件关闭）。请点右侧按钮打开“启动应用”，把 ClearDesk 打开。";
             if (!q.TargetExists) return "已设置，但指向的程序已不存在：" + q.Target + "。重新打开 ClearDesk 会自动修复。";
             if (!q.PointsHere) return "已启用，当前指向：" + q.Target + (q.Mode == StartupMode.Folder ? "（启动文件夹）" : "") + "。";
+            if (q.Mode == StartupMode.Task) return "已启用。登录 Windows 后立即启动（计划任务「" + task.Name + "」）。";
             return q.Mode == StartupMode.Folder ? "已启用（通过启动文件夹）。" : "已启用。登录 Windows 时会自动启动。";
         }
 
@@ -202,6 +223,11 @@ namespace ClearDesk
             if (IsTemporaryLocation(exe)) { message = "当前是从压缩包或临时目录运行，重启后该位置会消失。请先把整个文件夹解压到固定位置（如 D:\\ClearDesk），再从那里运行并开启。"; return false; }
             if (!File.Exists(exe)) { message = "找不到 ClearDesk.exe。"; return false; }
             Unblock(Path.GetDirectoryName(exe));
+            if (WriteTask())
+            {
+                RemoveRunAndShortcut();
+                message = "已开启开机自启动：登录 Windows 后立即启动。"; return true;
+            }
             if (WriteRun())
             {
                 ClearApproval(approvedRun, ValueName);          // an explicit "on" also lifts an earlier Windows-side disable
@@ -217,8 +243,21 @@ namespace ClearDesk
             message = "无法写入启动项（可能被安全软件拦截），请在安全软件里允许 ClearDesk 开机启动。"; return false;
         }
 
+        bool WriteTask()
+        {
+            return task != null && task.Write(exe, Arguments, Path.GetDirectoryName(exe));
+        }
+
+        void RemoveRunAndShortcut()
+        {
+            try { using (var k = Registry.CurrentUser.OpenSubKey(runKey, true)) if (k != null) k.DeleteValue(ValueName, false); } catch { }
+            try { if (File.Exists(ShortcutPath)) File.Delete(ShortcutPath); } catch { }
+            ClearApproval(approvedRun, ValueName); ClearApproval(approvedFolder, ShortcutName);
+        }
+
         internal void Disable()
         {
+            if (task != null) task.Delete();
             try { using (var k = Registry.CurrentUser.OpenSubKey(runKey, true)) if (k != null) k.DeleteValue(ValueName, false); } catch { }
             try { if (File.Exists(ShortcutPath)) File.Delete(ShortcutPath); } catch { }
             ClearApproval(approvedRun, ValueName); ClearApproval(approvedFolder, ShortcutName);
@@ -240,9 +279,21 @@ namespace ClearDesk
             {
                 try { replace = File.GetLastWriteTimeUtc(exe) > File.GetLastWriteTimeUtc(q.Target); } catch { replace = false; }
             }
+            if (q.Mode == StartupMode.Task && q.DisabledByWindows) return false;      // rewriting the task would switch it back on
+            // 2.4.5: an enabled Run-key / Startup-folder entry for this copy moves to the logon task (a disabled one is the user's choice and stays as it is)
+            if (task != null && q.Mode != StartupMode.Task && !q.DisabledByWindows && (replace || q.PointsHere))
+            {
+                Unblock(Path.GetDirectoryName(exe));
+                if (WriteTask())
+                {
+                    RemoveRunAndShortcut();
+                    Log = "开机自启动改为登录后立即启动（计划任务「" + task.Name + "」）：" + (q.Target ?? "?") + " → " + exe;
+                    return true;
+                }
+            }
             if (!replace) return false;
             Unblock(Path.GetDirectoryName(exe));
-            bool ok = q.Mode == StartupMode.Registry ? WriteRun() : WriteShortcut();
+            bool ok = q.Mode == StartupMode.Task ? WriteTask() : q.Mode == StartupMode.Registry ? WriteRun() : WriteShortcut();
             Log = (q.TargetExists ? "更新" : "修复失效的") + "开机自启动：" + (q.Target ?? "?") + " → " + exe + (ok ? "" : "（失败）");
             return ok;
         }

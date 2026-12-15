@@ -38,6 +38,7 @@ namespace ClearDesk
         public string Text = "", NoteColor = "amber";
         public List<string> Items = new List<string>();
         public List<string> Excluded = new List<string>();
+        public List<string> AutoKinds = new List<string>();      // 2.4.5: desktop item kinds this organizer collects automatically (OrganizerKinds)
     }
 
     public class NoteImage
@@ -201,7 +202,7 @@ namespace ClearDesk
             if (args.Length > 0 && args[0] == "--uninstall")
             {
                 try { DesktopMenu.Unregister(); DesktopMenu.UnregisterPin(); } catch (Exception e) { Log(e); }
-                try { new StartupManager().Disable(); } catch (Exception e) { Log(e); }
+                try { StartupManager.ForApp().Disable(); } catch (Exception e) { Log(e); }
                 return;
             }
 
@@ -232,7 +233,8 @@ namespace ClearDesk
             Load();
             if (!Preview)
             {
-                try { var startup = new StartupManager(); if (startup.Heal()) LogText(startup.Log); } catch (Exception e) { Log(e); }
+                // 2.4.5: off the UI thread (the Task Scheduler is a COM service); moves an older Run-key entry to the logon task
+                System.Threading.Tasks.Task.Run(() => { try { var startup = StartupManager.ForApp(); if (startup.Heal()) LogText(startup.Log); } catch (Exception e) { Log(e); } });
             }
             // GPU rendering maps D3D/driver heaps (~150-170 MB private on iGPUs) for a
             // handful of small, mostly static widgets. Default to software rendering.
@@ -817,6 +819,35 @@ namespace ClearDesk
             { var tw = ToolWidgets.Create(kind); if (tw != null) AddWindow(tw); }
             foreach (var n in S.Notes.Where(n => n.Enabled).ToArray())
                 AddWindow(new NoteWindow(n));
+            if (!Rendering) { try { DesktopSorter.Sync(); } catch (Exception e) { Log(e); } }      // 2.4.5: 自动归纳 watches the desktop only while an organizer collects a kind
+        }
+
+        /// <summary>2.4.5: shows the current references of these organizers again (after a move between organizers or 自动归纳).</summary>
+        internal static void RefreshOrganizers(IEnumerable<BoxData> boxes)
+        {
+            var ids = new HashSet<string>(boxes.Where(b => b != null).Select(b => b.Id));
+            foreach (var w in Organizers().Where(w => ids.Contains(w.ExportName)).ToArray())
+                w.RefreshItems();
+        }
+
+        /// <summary>Every open organizer window (also ones a test opened on its own).</summary>
+        internal static IEnumerable<OrganizerWindow> Organizers()
+        {
+            var all = App != null ? App.Windows.OfType<OrganizerWindow>() : windows.OfType<OrganizerWindow>();
+            return all.Where(w => !w.WasClosed).ToArray();
+        }
+
+        /// <summary>2.4.5: a reference dragged from one organizer onto another (or onto empty space of the same one, which puts it at the end).
+        /// Only the references change; the file stays where it is.</summary>
+        internal static void MoveReference(string path, string fromId, string toId, string before)
+        {
+            var to = S.Boxes.FirstOrDefault(b => b.Id == toId);
+            if (to == null || string.IsNullOrEmpty(path)) return;
+            var from = S.Boxes.FirstOrDefault(b => b.Id == fromId);
+            var target = Organizers().FirstOrDefault(w => w.ExportName == toId);
+            OrganizerRefs.Move(from, to, target != null ? target.Shown : null, path, before);
+            Save();
+            RefreshOrganizers(new[] { from, to });
         }
 
         static RightClickTracker rightClicks;
@@ -1097,7 +1128,7 @@ namespace ClearDesk
         {
             if (Preview)
                 return false;
-            try { return new StartupManager().Enabled; }
+            try { return StartupManager.ForApp().Enabled; }
             catch (Exception e)
             {
                 Log(e);
@@ -1110,7 +1141,7 @@ namespace ClearDesk
         {
             ok = true;
             if (Preview) return "预览模式：未更改开机自启动。";
-            var manager = new StartupManager();
+            var manager = StartupManager.ForApp();
             if (!v) { manager.Disable(); return "已关闭开机自启动。"; }
             string message; ok = manager.Enable(out message); return message;
         }
@@ -1120,7 +1151,14 @@ namespace ClearDesk
         internal static string StartupDescription()
         {
             if (Preview) return "预览模式：不读取也不更改开机自启动。";
-            try { return new StartupManager().Describe(); } catch (Exception e) { Log(e); return "无法读取开机自启动状态。"; }
+            try { return StartupManager.ForApp().Describe(); } catch (Exception e) { Log(e); return "无法读取开机自启动状态。"; }
+        }
+
+        /// <summary>2.4.5: autostart is the logon task, which Windows' 启动应用 page does not list.</summary>
+        internal static bool StartupIsTask()
+        {
+            if (Preview) return false;
+            try { return StartupManager.ForApp().Query().Mode == StartupMode.Task; } catch { return false; }
         }
 
         public static void ShowSettings()
@@ -1156,6 +1194,7 @@ namespace ClearDesk
                 V210Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
                 V211Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
                 V220Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
+                V245Tests.Rules(delegate(bool ok, string label) { if (!ok) throw new Exception(label); results.Add("PASS: " + label); });
                 var d = new DateTime(2026, 10, 19);
                 string lunar = CalendarWindow.Lunar(d);
                 if (string.IsNullOrEmpty(lunar))

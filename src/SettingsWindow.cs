@@ -13,7 +13,7 @@ namespace ClearDesk
 {
     internal sealed class SettingsWindow : Window
     {
-        internal const string Version = "2.4.4";
+        internal const string Version = "2.4.5";
         readonly Settings state = Program.S;
         readonly List<Page> pages = new List<Page>();
         readonly StackPanel content = new StackPanel();
@@ -141,12 +141,15 @@ namespace ClearDesk
             open.Margin = new Thickness(12,0,0,0); AutomationProperties.SetName(open,"打开 Windows 启动应用设置"); open.ToolTip = "ClearDesk 被 Windows 或安全软件禁用时，在这里重新打开";
             var panel = new StackPanel { Orientation = Orientation.Horizontal }; panel.Children.Add(toggle); panel.Children.Add(open);
             var hint = Row(group,title,Program.StartupDescription(),panel);
-            Activated += delegate { if (hint != null) hint.Text = Program.StartupDescription(); };
+            // 2.4.5: the logon task is not on Windows' 启动应用 page, so the button only shows for the Run key / Startup folder
+            Action sync = delegate { open.Visibility = Program.StartupIsTask() ? Visibility.Collapsed : Visibility.Visible; if (hint != null) hint.Text = Program.StartupDescription(); };
+            sync();
+            Activated += delegate { sync(); };
             toggle.Click += delegate
             {
                 startup(toggle.IsChecked == true);
                 if (toggle.IsChecked == true && !Program.LastStartupOk) toggle.IsChecked = false;
-                if (hint != null) hint.Text = Program.StartupDescription();
+                sync();
                 Changed(); if (Program.LastStartupMessage.Length > 0) status.Text = Program.LastStartupMessage;
             };
         }
@@ -374,7 +377,7 @@ namespace ClearDesk
             var box = new TextBox { Width = 270, Text = state.UpdateSource ?? "", ToolTip = "留空使用默认更新源" }; AutomationProperties.SetName(box, "更新源");
             var reset = ActionButton("恢复默认", delegate { box.Text = ""; }); reset.Margin = new Thickness(8, 0, 0, 0); AutomationProperties.SetName(reset, "恢复默认更新源");
             var panel = new StackPanel { Orientation = Orientation.Horizontal }; panel.Children.Add(box); panel.Children.Add(reset);
-            string normal = "默认 " + UpdateSources.Defaults[0] + "。有了域名后在这里填 https://你的域名/ 即可，不需要重新安装；留空使用默认。";
+            string normal = "默认 https://cleardesk.cn/，连不上时自动改用备用服务器和 GitHub。一般留空即可。";
             var srcHint = Row(g, "更新源", normal, panel);
             box.TextChanged += delegate
             {

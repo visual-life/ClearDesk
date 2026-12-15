@@ -62,7 +62,44 @@ namespace ClearDesk
         static readonly Dictionary<IntPtr, ExpandedPopup> expandedPopups = new Dictionary<IntPtr, ExpandedPopup>();
         static readonly Dictionary<uint, string> procNames = new Dictionary<uint, string>();
         static DateTime holdUntil = DateTime.MinValue;
-        internal static void Hold(int ms) { holdUntil = DateTime.UtcNow.AddMilliseconds(ms); }
+        internal static void Hold(int ms) { holdUntil = DateTime.UtcNow.AddMilliseconds(ms); Kick(); }
+
+        // 2.4.5: 完全隐藏任务栏 checked the taskbar, the pointer and the foreground window every 40 ms all the time. Resting hidden it now checks every 250 ms,
+        // and a foreground hook checks at once when Start or search opens. The 40 ms pace is kept while the taskbar is out, sliding, held for the tray
+        // panel, or waiting out a short delay, and always for the top-edge auto-hide (it follows the pointer).
+        internal const int FastMs = 40, RestMs = 250;
+        static IntPtr foregroundHook;
+        static Native.EventProc foregroundProc;
+        static bool kickQueued;
+        internal static int Ticks;      // diagnostics / tests
+
+        internal static bool Resting(bool full, bool isHidden, bool isRevealed, bool isAnimating, bool held, bool waiting)
+        {
+            return full && isHidden && !isRevealed && !isAnimating && !held && !waiting;
+        }
+
+        internal static TimeSpan Pace()
+        {
+            bool full = Program.S != null && Program.S.TopTaskbarFullHide;
+            bool rest = Resting(full, hidden, revealed, animating, DateTime.UtcNow < holdUntil, edgeSince != DateTime.MinValue || outsideSince != DateTime.MinValue);
+            var want = TimeSpan.FromMilliseconds(rest ? RestMs : FastMs);
+            if (timer != null && timer.Interval != want) timer.Interval = want;
+            return want;
+        }
+
+        /// <summary>Checks right away (any thread): the foreground window changed, or the tray panel asked for the taskbar.</summary>
+        static void Kick()
+        {
+            var t = timer;
+            if (t == null || kickQueued) return;
+            kickQueued = true;
+            t.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
+            {
+                kickQueued = false;
+                if (timer == null) return;
+                try { Tick(); Pace(); } catch (Exception e) { Program.Log(e); }
+            }));
+        }
         public static bool Active { get { return hidden; } }
         /// <summary>A managed tray overlays the work area when temporarily revealed.</summary>
         internal static bool ManagesTray(IntPtr hwnd) { return hidden && edges.ContainsKey(hwnd); }
@@ -199,10 +236,16 @@ namespace ClearDesk
             bool want = Program.S != null && (Program.S.TopTaskbarAutoHide || Program.S.TopTaskbarFullHide) && !Program.Preview;
             if (want && timer == null)
             {
-                timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(40) };
-                timer.Tick += delegate { try { Tick(); } catch (Exception e) { Program.Log(e); } };
+                timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(FastMs) };
+                timer.Tick += delegate { try { Tick(); Pace(); } catch (Exception e) { Program.Log(e); } };
                 timer.Start();
+                if (foregroundHook == IntPtr.Zero)
+                {
+                    foregroundProc = delegate { Kick(); };
+                    foregroundHook = Native.SetWinEventHook(3, 3, IntPtr.Zero, foregroundProc, 0, 0, 0);      // EVENT_SYSTEM_FOREGROUND, out of context
+                }
                 Tick();
+                Pace();
             }
             else if (!want && timer != null)
                 Stop();
@@ -211,6 +254,8 @@ namespace ClearDesk
         public static void Stop()
         {
             if (timer != null) { timer.Stop(); timer = null; }
+            if (foregroundHook != IntPtr.Zero) { Native.UnhookWinEvent(foregroundHook); foregroundHook = IntPtr.Zero; }
+            foregroundProc = null;
             StopAnim();
             if (hidden || revealed) Restore();
             hidden = revealed = false;
@@ -221,6 +266,7 @@ namespace ClearDesk
 
         static void Tick()
         {
+            Ticks++;
             var old = Dpi();
             try
             {

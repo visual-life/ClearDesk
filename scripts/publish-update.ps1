@@ -13,7 +13,7 @@
  It does NOT upload anything. It prints the scp / upload steps.
 
  Check what is live (no key needed):
-   powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Verify http://101.200.206.248
+   powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Verify https://cleardesk.cn
 #>
 param(
     [string]$Zip, [string]$Notes, [string]$Version, [string]$Date, [string]$UpdateUrl = '', [string[]]$Mirrors = @(),
@@ -185,4 +185,4 @@ Write-Host "  ssh $Server `"chmod a+r $Root/downloads/* $Root/release-notes/* $R
 Write-Host '  (no ssh? upload the same three things with the Alibaba Cloud Workbench file manager, or any SFTP client, into the same folders)'
 Write-Host ''
 Write-Host 'Then check what is live (from this PC):'
-Write-Host "  powershell -ExecutionPolicy Bypass -File $PSCommandPath -Verify http://101.200.206.248"
+Write-Host "  powershell -ExecutionPolicy Bypass -File $PSCommandPath -Verify https://cleardesk.cn"
